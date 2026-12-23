@@ -11,8 +11,10 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
 import app.validators as validators
+from app.clean_ips import load as load_clean_ips
 from app.database import get_db
 from app.dependencies import get_current_admin
+from app.public_urls import share_host
 from app.routers import subscription as subscription_router
 from app.routers.helpers import check_csrf, csrf_from_session, flash, panel_url, pop_flash
 from app.share_links import build_inbound_ss_link, build_share_link, make_qr_svg_data_uri
@@ -21,14 +23,55 @@ router = APIRouter()
 
 templates = Jinja2Templates(directory="templates")
 
+#: Bytes in one gibibyte (matches the dashboard/Xray counter convention).
+_GIB = 1024 ** 3
+
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _host_for_links(request: Request) -> str:
-    """Public-facing host for share links (falls back to the listen IP)."""
-    return request.headers.get("host", "server.example.com")
+def _host_for_links(request: Request, db: Session) -> str:
+    """Public-facing host for share links (Settings override, else request)."""
+    return share_host(request, db)
+
+
+def _client_links(request: Request, db: Session, inbound, client) -> dict:
+    """Share link, QR and subscription URL for one client."""
+    host = _host_for_links(request, db)
+    link = build_share_link(inbound, client, host)
+    sub_url = subscription_router.subscription_url(request, db, client) if link else None
+    return {
+        "link": link,
+        "qr": make_qr_svg_data_uri(link) if link else None,
+        "sub_url": sub_url,
+        "sub_qr": make_qr_svg_data_uri(sub_url) if sub_url else None,
+    }
+
+
+def _ip_variant_links(inbound, client, host: str, db: Session, limit: int = 0) -> list[dict]:
+    """Links that dial a clean IP but keep the public domain as SNI/Host.
+
+    `limit=0` means every configured clean IP.
+    """
+    entries = load_clean_ips(db)
+    if limit:
+        entries = entries[:limit]
+    variants: list[dict] = []
+    for entry in entries:
+        if inbound.protocol == "shadowsocks":
+            link = build_inbound_ss_link(inbound, entry["address"], port=entry["port"])
+        else:
+            link = build_share_link(
+                inbound,
+                client,
+                host,
+                address=entry["address"],
+                address_port=entry["port"],
+            )
+        if link:
+            variants.append({"ip": entry, "link": link})
+    return variants
 
 
 def _client_defaults(client=None) -> dict:
@@ -57,16 +100,22 @@ def _form_to_fields(**kwargs) -> dict:
     }
 
 
-def _client_error_redirect(request: Request, inbound_id: int, message: str) -> RedirectResponse:
+def _client_error_redirect(
+    request: Request, inbound_id: int, message: str, *, to_inbounds: bool = False
+) -> RedirectResponse:
+    """Flash an error and redirect somewhere that will not loop.
+
+    When the inbound itself is missing, going back to its client list would
+    redirect again forever, so those callers pass ``to_inbounds=True``.
+    """
     flash(request, "error", message)
-    return RedirectResponse(
-        url=panel_url(f"/inbounds/{inbound_id}/clients"), status_code=status.HTTP_302_FOUND
-    )
+    target = "/inbounds" if to_inbounds else f"/inbounds/{inbound_id}/clients"
+    return RedirectResponse(url=panel_url(target), status_code=status.HTTP_302_FOUND)
 
 
-def _context(request: Request, admin, inbound, extra: dict) -> dict:
+def _context(request: Request, admin, inbound, extra: dict, db: Session | None = None) -> dict:
     flash_kind, flash_message = pop_flash(request)
-    host = _host_for_links(request)
+    host = _host_for_links(request, db) if db is not None else request.headers.get("host", "")
     ctx = {
         "request": request,
         "admin": admin,
@@ -97,27 +146,15 @@ def clients_list(
 
     inbound = crud.get_inbound(db, inbound_id)
     if not inbound:
-        return _client_error_redirect(request, inbound_id, "اینباند یافت نشد.")
+        return _client_error_redirect(request, inbound_id, "اینباند یافت نشد.", to_inbounds=True)
 
-    host = _host_for_links(request)
     rows = []
     for client in crud.list_clients(db, inbound_id):
-        link = build_share_link(inbound, client, host)
-        sub_url, sub_qr = None, None
-        if link:  # subscription URLs only make sense with a shareable config
-            sub_url = subscription_router.subscription_url(request, db, client)
-            sub_qr = make_qr_svg_data_uri(sub_url)
-        rows.append({
-            "client": client,
-            "link": link,
-            "qr": make_qr_svg_data_uri(link) if link else None,
-            "sub_url": sub_url,
-            "sub_qr": sub_qr,
-        })
+        rows.append({"client": client, **_client_links(request, db, inbound, client)})
 
     return templates.TemplateResponse(
         "clients/list.html",
-        _context(request, admin, inbound, {"rows": rows}),
+        _context(request, admin, inbound, {"rows": rows}, db=db),
     )
 
 
@@ -136,12 +173,12 @@ def client_form_new(
 
     inbound = crud.get_inbound(db, inbound_id)
     if not inbound:
-        return _client_error_redirect(request, inbound_id, "اینباند یافت نشد.")
+        return _client_error_redirect(request, inbound_id, "اینباند یافت نشد.", to_inbounds=True)
     return templates.TemplateResponse(
         "clients/form.html",
         _context(request, admin, inbound, {
             "mode": "new", "client": None, "fields": _client_defaults(None), "errors": [],
-        }),
+        }, db=db),
     )
 
 
@@ -167,6 +204,47 @@ def client_create(
 
 
 # ---------------------------------------------------------------------------
+# Detail / view page (share link, QR, usage, limits)
+# ---------------------------------------------------------------------------
+
+@router.get("/inbounds/{inbound_id}/clients/{client_id}", response_class=HTMLResponse)
+def client_view(
+    request: Request,
+    inbound_id: int,
+    client_id: int,
+    admin=Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    import app.crud as crud
+
+    inbound = crud.get_inbound(db, inbound_id)
+    if not inbound:
+        return _client_error_redirect(request, inbound_id, "اینباند یافت نشد.", to_inbounds=True)
+    client = crud.get_client(db, inbound_id, client_id)
+    if not client:
+        return _client_error_redirect(request, inbound_id, "کاربر یافت نشد.")
+
+    used_gb = (client.used_download_bytes + client.used_upload_bytes) / _GIB
+    used_percent = 0
+    if client.total_gb and client.total_gb > 0:
+        used_percent = min(100, round(used_gb / client.total_gb * 100, 1))
+
+    extra = _client_links(request, db, inbound, client)
+    extra.update({
+        "client": client,
+        "used_gb": round(used_gb, 2),
+        "used_percent": used_percent,
+        "ip_links": _ip_variant_links(
+            inbound, client, _host_for_links(request, db), db
+        ),
+    })
+    return templates.TemplateResponse(
+        "clients/view.html",
+        _context(request, admin, inbound, extra, db=db),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Edit / update
 # ---------------------------------------------------------------------------
 
@@ -182,7 +260,7 @@ def client_form_edit(
 
     inbound = crud.get_inbound(db, inbound_id)
     if not inbound:
-        return _client_error_redirect(request, inbound_id, "اینباند یافت نشد.")
+        return _client_error_redirect(request, inbound_id, "اینباند یافت نشد.", to_inbounds=True)
     client = crud.get_client(db, inbound_id, client_id)
     if not client:
         return _client_error_redirect(request, inbound_id, "کاربر یافت نشد.")
@@ -190,7 +268,7 @@ def client_form_edit(
         "clients/form.html",
         _context(request, admin, inbound, {
             "mode": "edit", "client": client, "fields": _client_defaults(client), "errors": [],
-        }),
+        }, db=db),
     )
 
 
@@ -225,7 +303,7 @@ def _client_write(request: Request, db: Session, inbound_id: int, client_id, **k
 
     inbound = crud.get_inbound(db, inbound_id)
     if not inbound:
-        return _client_error_redirect(request, inbound_id, "اینباند یافت نشد.")
+        return _client_error_redirect(request, inbound_id, "اینباند یافت نشد.", to_inbounds=True)
 
     form = _form_to_fields(**kwargs)
     clean, codes = validators.validate_client(form, inbound.protocol)
@@ -251,7 +329,7 @@ def _client_write(request: Request, db: Session, inbound_id: int, client_id, **k
             _context(request, None, inbound, {
                 "mode": "edit" if client else "new",
                 "client": client, "fields": fields, "errors": errors,
-            }),
+            }, db=db),
             status_code=status.HTTP_400_BAD_REQUEST,
         )
 

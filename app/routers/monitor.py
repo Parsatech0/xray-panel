@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import get_current_admin
+from app.config import settings
 from app.routers.helpers import check_csrf, flash, panel_url
 
 router = APIRouter()
@@ -18,8 +19,12 @@ router = APIRouter()
 
 def _safe_return_to(return_to: str) -> str:
     """Allow only internal in-panel redirect targets (no open redirect)."""
-    if return_to and return_to.startswith(("/inbounds", "/dashboard", "/system")):
-        return return_to
+    prefix = settings.PANEL_PATH.rstrip("/")
+    candidate = return_to or ""
+    if prefix and candidate.startswith(prefix):
+        candidate = candidate[len(prefix):]
+    if candidate.startswith(("/inbounds", "/dashboard", "/settings", "/system")):
+        return candidate
     return "/inbounds"
 
 

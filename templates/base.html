@@ -3,34 +3,108 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}Xray Management Panel{% endblock %}</title>
+    <meta name="theme-color" content="#050b18">
+    <title>{% block title %}پنل مدیریت Xray{% endblock %}</title>
+    <script>
+        try {
+            var savedTheme = localStorage.getItem('panel-theme');
+            if (savedTheme) { document.documentElement.dataset.theme = savedTheme; }
+        } catch (e) {}
+    </script>
     <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/polish.css">
+    <script src="/static/js/app.js" defer></script>
     {% block extra_head %}{% endblock %}
 </head>
-<body>
-    <header class="topbar">
-        <div class="container topbar-inner">
-            <a href="{{ url_for('dashboard') }}" class="brand">Xray Panel</a>
+<body class="{% if admin %}app-body{% else %}guest-body{% endif %}">
+    <div class="page-progress" aria-hidden="true"></div>
+    <div class="aurora" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+
+    <div class="{% if admin %}app-shell{% else %}guest-shell{% endif %}">
+        {% if admin %}
+        <aside class="sidebar">
+            <a href="{{ url_for('dashboard') }}" class="side-brand">
+                <span class="brand-mark">X</span>
+                <span class="brand-text">
+                    <span class="nm">XRAY PANEL</span>
+                    <span class="tg">مدیریت امن اینباند‌ها</span>
+                </span>
+            </a>
+
+            <nav class="nav">
+                <a href="{{ url_for('dashboard') }}"
+                   class="nav-item{% if request.url.path in ['/', '/dashboard'] %} active{% endif %}">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>
+                    <span>داشبورد</span>
+                </a>
+                <a href="{{ url_for('inbounds_list') }}"
+                   class="nav-item{% if request.url.path.startswith('/inbounds') %} active{% endif %}">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="18" cy="17" r="2.4"/></svg>
+                    <span>اینباند‌ها</span>
+                </a>
+                <a href="{{ url_for('ips_page') }}"
+                   class="nav-item{% if request.url.path.startswith('/ips') %} active{% endif %}">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3.2 12h17.6M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9s1.3-6.4 3.8-9z"/></svg>
+                    <span>آی‌پی‌ها</span>
+                </a>
+                <a href="{{ url_for('settings_page') }}"
+                   class="nav-item{% if request.url.path.startswith('/settings') %} active{% endif %}">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.9 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.7 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.7 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.7a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15 4.7a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.3 9v.08a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09A1.7 1.7 0 0 0 19.4 15z"/></svg>
+                    <span>تنظیمات</span>
+                </a>
+            </nav>
+
+            <div class="side-foot">
+                <span class="side-pill">
+                    <span class="dot"></span>
+                    نسخهٔ پایدار
+                </span>
+                <span class="tiny muted">Xray Management Panel</span>
+            </div>
+        </aside>
+        {% endif %}
+
+        <main class="main">
             {% if admin %}
-                <nav class="nav">
-                    <a href="{{ url_for('dashboard') }}">داشبورد</a>
-                    <a href="{{ url_for('inbounds_list') }}">اینباند‌ها</a>
-                </nav>
-                <span class="user">{{ admin.username }}</span>
-                <!-- Logout is a POST form (matches the POST /logout route) -->
-                <form method="POST" action="{{ url_for('logout') }}" class="inline-form">
-                    <button type="submit" class="btn btn-danger btn-sm">خروج</button>
-                </form>
+            <header class="topbar">
+                <div class="topbar-title">
+                    <h1>پنل مدیریت</h1>
+                    <span class="muted tiny">کنترل سرور، اینباندها و کاربران</span>
+                </div>
+                <div class="sp"></div>
+                <div class="topbar-user">
+                    <button type="button" class="icon-btn" id="theme-toggle"
+                            aria-label="تغییر تم رنگی" title="تغییر تم رنگی">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                            <path d="M12 3a9 9 0 1 0 0 18h1.6a2.4 2.4 0 0 0 0-4.8H12a1.8 1.8 0 0 1 0-3.6h6.2A2.8 2.8 0 0 0 21 9.8 7.6 7.6 0 0 0 12 3z"/>
+                            <circle cx="7.6" cy="11" r="1"/><circle cx="9.6" cy="6.9" r="1"/><circle cx="14.2" cy="6.6" r="1"/>
+                        </svg>
+                    </button>
+                    <span class="user-chip">
+                        <span class="avatar">{{ admin.username[:1]|upper }}</span>
+                        <span class="user">{{ admin.username }}</span>
+                    </span>
+                    <a href="{{ url_for('change_password_page') }}" class="btn btn-secondary btn-sm">تغییر رمز</a>
+                    <form method="POST" action="{{ url_for('logout') }}" class="inline-form">
+                        {% if csrf_token %}<input type="hidden" name="csrf_token" value="{{ csrf_token }}">{% endif %}
+                        <button type="submit" class="btn btn-danger btn-sm">خروج</button>
+                    </form>
+                </div>
+            </header>
             {% endif %}
-        </div>
-    </header>
 
-    <main class="container">
-        {% block content %}{% endblock %}
-    </main>
+            <div class="container">
+                {% block content %}{% endblock %}
+            </div>
 
-    <footer class="footer">
-        <div class="container">&copy; 2026 Xray Management Panel</div>
-    </footer>
+            {% if admin %}
+            <footer class="footer">
+                <span>&copy; 2026 Xray Management Panel</span>
+                <span class="tiny">ساخته‌شده برای مدیریت آسان Xray</span>
+            </footer>
+            {% endif %}
+        </main>
+    </div>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

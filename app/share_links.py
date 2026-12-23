@@ -31,8 +31,17 @@ def _display_name(inbound: models.Inbound, client: models.Client) -> str:
     return f"{inbound.remark} - {client.email}"
 
 
-def _http_params(inbound: models.Inbound) -> list[str]:
-    """Common query-string parameters reflecting transport/security."""
+def _http_params(
+    inbound: models.Inbound,
+    *,
+    sni: Optional[str] = None,
+    host_header: Optional[str] = None,
+) -> list[str]:
+    """Common query-string parameters reflecting transport/security.
+
+    ``sni`` / ``host_header`` are only used for clean-IP links, where the
+    dialled address is an IP but TLS must still see the public domain.
+    """
     s = inbound.settings or {}
     params: list[str] = [f"type={inbound.transport}"]
 
@@ -45,6 +54,10 @@ def _http_params(inbound: models.Inbound) -> list[str]:
 
     if inbound.security == "tls":
         params.append("security=tls&fp=chrome")
+        if sni:
+            params.append(f"sni={quote(sni, safe='')}")
+        if host_header:
+            params.append(f"host={quote(host_header, safe='')}")
     elif inbound.security == "reality":
         params.append("security=reality&fp=chrome")
         names = s.get("reality_server_names") or []
@@ -72,29 +85,46 @@ def _sni_host(inbound: models.Inbound, host: str) -> str:
 
 
 def build_share_link(
-    inbound: models.Inbound, client: models.Client, host: str
+    inbound: models.Inbound,
+    client: models.Client,
+    host: str,
+    *,
+    address: Optional[str] = None,
+    address_port: Optional[int] = None,
 ) -> Optional[str]:
     """Build a client share link for the inbound's protocol.
+
+    ``host`` is the public domain; ``address``/``address_port`` optionally
+    override the dialled host (clean-IP links): the TLS SNI and WebSocket
+    ``Host`` header keep pointing at the public domain.
 
     Returns None for protocols without per-client credentials.
     """
     if not host:
         return None
-    host = _sni_host(inbound, host)
-    params = "&".join(_http_params(inbound))
+    dial_host = (address or "").strip() or _sni_host(inbound, host)
+    port = address_port or inbound.port
+    sni = _sni_host(inbound, host) if address else None
+    params = "&".join(
+        _http_params(
+            inbound,
+            sni=sni,
+            host_header=host if address else None,
+        )
+    )
     frag = quote(_display_name(inbound, client), safe="")
 
     if inbound.protocol == "vless":
         flow = f"&flow={client.flow}" if client.flow else ""
-        return f"vless://{client.uuid}@{host}:{inbound.port}?{params}{flow}#{frag}"
+        return f"vless://{client.uuid}@{dial_host}:{port}?{params}{flow}#{frag}"
 
     if inbound.protocol == "vmess":
         s = inbound.settings or {}
         payload = {
             "v": "2",
             "ps": _display_name(inbound, client),
-            "add": host,
-            "port": str(inbound.port),
+            "add": dial_host,
+            "port": str(port),
             "id": client.uuid,
             "aid": "0",
             "net": inbound.transport,
@@ -107,10 +137,12 @@ def build_share_link(
             payload["path"] = s.get("grpc_service_name", "")
         if inbound.security == "tls":
             payload["tls"] = "tls"
-            payload["sni"] = host
+            payload["sni"] = sni or host
+            if address and inbound.transport == "ws":
+                payload["host"] = host
         elif inbound.security == "reality":
             payload["tls"] = "reality"
-            payload["sni"] = host
+            payload["sni"] = sni or host
             pk = s.get("reality_public_key", "")
             if pk:
                 payload["pbk"] = pk
@@ -123,13 +155,15 @@ def build_share_link(
         return f"vmess://{b64}"
 
     if inbound.protocol == "trojan":
-        return f"trojan://{quote(client.uuid, safe='')}@{host}:{inbound.port}?{params}#{frag}"
+        return f"trojan://{quote(client.uuid, safe='')}@{dial_host}:{port}?{params}#{frag}"
 
     # shadowsocks handled by build_inbound_ss_link (no per-client credential)
     return None
 
 
-def build_inbound_ss_link(inbound: models.Inbound, host: str) -> Optional[str]:
+def build_inbound_ss_link(
+    inbound: models.Inbound, host: str, port: Optional[int] = None
+) -> Optional[str]:
     """Single-user ss:// link for shadowsocks inbounds."""
     if inbound.protocol != "shadowsocks" or not host:
         return None
@@ -142,7 +176,7 @@ def build_inbound_ss_link(inbound: models.Inbound, host: str) -> Optional[str]:
         .decode("ascii")
     )
     frag = quote(inbound.remark, safe="")
-    return f"ss://{userinfo}@{_sni_host(inbound, host)}:{inbound.port}#{frag}"
+    return f"ss://{userinfo}@{_sni_host(inbound, host)}:{port or inbound.port}#{frag}"
 
 
 # ---------------------------------------------------------------------------

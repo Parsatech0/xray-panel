@@ -17,6 +17,25 @@ def panel_url(path: str) -> str:
     return settings.PANEL_PATH.rstrip("/") + path
 
 
+def safe_internal_path(path: Optional[str], default: str) -> str:
+    """Return `path` only when it is a safe, same-origin panel path.
+
+    Blocks open redirects (`//evil.com`, `https://evil.com`, backslashes)
+    and paths outside the configured PANEL_PATH prefix.
+    """
+    if not path:
+        return default
+    candidate = path.strip()
+    if not candidate.startswith("/") or candidate.startswith("//"):
+        return default
+    if "\\" in candidate or "\n" in candidate or "\r" in candidate:
+        return default
+    prefix = settings.PANEL_PATH.rstrip("/")
+    if prefix and not (candidate == prefix or candidate.startswith(prefix + "/")):
+        return default
+    return candidate
+
+
 def csrf_from_session(request: Request) -> str:
     """Return the session's CSRF token, creating and storing one if absent.
 

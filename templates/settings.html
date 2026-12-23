@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+
+{% block title %}تنظیمات{% endblock %}
+
+{% block content %}
+
+{% if flash_kind and flash_message %}
+<div class="alert alert-{{ flash_kind }}">{{ flash_message }}</div>
+{% endif %}
+
+<div class="page-title">
+    <h2>تنظیمات پنل</h2>
+    <span class="muted">این مقادیر بدون ری‌استارت اعمال می‌شوند</span>
+</div>
+
+<div class="card">
+    <h3 class="section-title">لینک‌های عمومی</h3>
+    <p class="muted">
+        اگر پنل پشت nginx، تونل یا Cloudflare Worker است، دامنه‌ای که کاربرها باید
+        به آن وصل شوند را اینجا تنظیم کنید. خالی گذاشتن هر فیلد یعنی «خودکار از
+        آدرس فعلی مرورگر».
+    </p>
+
+    <form method="POST" action="{{ url_for('settings_save') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+        <div class="form-grid">
+            <div class="field">
+                <label>دامنهٔ لینک‌های کانفیگ (public host)</label>
+                <input type="text" name="public_host" value="{{ values.public_host }}"
+                       dir="ltr" placeholder="cdn.example.com">
+                <span class="field-hint">
+                    بدون http:// و بدون اسلش؛ پورت اینباند خودکار اضافه می‌شود.
+                    برای Worker آدرس دامنهٔ Worker را بگذارید.
+                </span>
+            </div>
+            <div class="field">
+                <label>آدرس پایهٔ اشتراک (public base URL)</label>
+                <input type="text" name="public_base_url" value="{{ values.public_base_url }}"
+                       dir="ltr" placeholder="https://panel.example.com">
+                <span class="field-hint">
+                    برای ساخت لینک <code dir="ltr">/sub/&lt;token&gt;</code>؛ شامل scheme و دامنه.
+                </span>
+            </div>
+            <div class="field">
+                <label>شناسه چت تلگرام (owner chat id)</label>
+                <input type="text" name="telegram_chat_id" value="{{ values.telegram_chat_id }}"
+                       dir="ltr" placeholder="123456789">
+                <span class="field-hint">
+                    اولین <code dir="ltr">/start</code> ربات به‌طور خودکار همین مقدار را ثبت می‌کند؛
+                    برای انتقال مالکیت می‌توانید اینجا تغییرش دهید.
+                </span>
+            </div>
+            <div class="field">
+                <label>یادداشت پنل (اختیاری)</label>
+                <input type="text" name="panel_note" value="{{ values.panel_note }}" maxlength="500"
+                       placeholder="مثلاً: سرور آلمان — پنل اصلی">
+            </div>
+        </div>
+
+        <div class="field actions">
+            <button type="submit" class="btn btn-primary">ذخیره تنظیمات</button>
+            <a href="{{ url_for('dashboard') }}" class="btn btn-secondary">بازگشت به داشبورد</a>
+        </div>
+    </form>
+</div>
+
+<div class="card">
+    <h3 class="section-title">آی‌پی‌های اتصال (Clean IP)</h3>
+    <div class="toolbar">
+        <p class="muted" style="margin: 0;">
+            آی‌پی‌هایی که در صفحهٔ کاربر، لینک‌های جایگزین با همان دامنهٔ عمومی ولی آدرس
+            آی‌پی ساخته می‌شود. برای شبکه‌هایی که دامنهٔ Worker را مسدود کرده‌اند.
+        </p>
+        <div class="toolbar-buttons">
+            <a href="{{ url_for('ips_page') }}" class="btn btn-secondary">مدیریت آی‌پی‌ها</a>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <h3 class="section-title">امنیت حساب</h3>
+    <div class="toolbar">
+        <div>
+            <div><strong>{{ admin.username }}</strong></div>
+            <span class="muted">تغییر رمز عبور، ورود بعدی را با رمز جدید انجام می‌دهد.</span>
+        </div>
+        <div class="toolbar-buttons">
+            <a href="{{ url_for('change_password_page') }}" class="btn btn-secondary">تغییر رمز عبور</a>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <h3 class="section-title">اطلاعات سیستم</h3>
+    <table class="table table-compact">
+        <tbody>
+            <tr><th>مسیر پنل (PANEL_PATH)</th><td dir="ltr"><code>{{ panel_path }}</code></td></tr>
+            <tr><th>دیتابیس</th><td dir="ltr"><code class="break-all">{{ database_url }}</code></td></tr>
+            <tr><th>فایل کانفیگ Xray</th><td dir="ltr"><code class="break-all">{{ config_path }}</code></td></tr>
+            <tr><th>سرویس systemd</th><td dir="ltr"><code>{{ xray_service }}</code></td></tr>
+            <tr><th>API آمار Xray</th><td dir="ltr">
+                {% if stats_enabled %}<span class="badge badge-on">فعال</span>{% else %}<span class="badge badge-off">غیرفعال</span>{% endif %}
+                <code>{{ api_address }}</code>
+            </td></tr>
+            <tr><th>بازهٔ به‌روزرسانی خودکار</th><td dir="ltr">
+                {% if monitor_interval %}{{ monitor_interval }} ثانیه{% else %}دستی{% endif %}
+            </td></tr>
+        </tbody>
+    </table>
+    <p class="muted">
+        مقادیر بالا از فایل <code dir="ltr">.env</code> خوانده می‌شوند و از این صفحه تغییر نمی‌کنند.
+    </p>
+</div>
+
+<div class="card">
+    <h3 class="section-title">پروکسی Cloudflare Worker</h3>
+    <p class="muted">
+        اگر فایل <code dir="ltr">worker.js</code> پروژه را روی Cloudflare Workers
+        منتشر کرده‌اید، دامنهٔ Worker را در «دامنهٔ لینک‌های کانفیگ» بگذارید و در
+        اینباند Xray ترنسپورت را <strong>ws</strong> انتخاب کنید تا لینک‌ها از
+        مسیر Worker عبور کنند. راهنمای کامل: <code dir="ltr">docs/cloudflare-worker.md</code>
+    </p>
+</div>
+
+{% endblock %}

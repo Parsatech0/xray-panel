@@ -102,7 +102,7 @@
             <div class="stat-label">به‌روزرسانی ترافیک از Xray</div>
             <form method="POST" action="{{ url_for('system_monitor') }}" class="inline-form">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <input type="hidden" name="return_to" value="/dashboard">
+                <input type="hidden" name="return_to" value="{{ request.url.path }}">
                 <button type="submit" class="btn btn-primary btn-sm">به‌روزرسانی ترافیک</button>
             </form>
         </div>

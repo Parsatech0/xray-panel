@@ -13,3 +13,6 @@ python-multipart==0.0.20
 qrcode==7.4.2
 h2==4.2.0
 psutil==6.1.1
+
+# Used by the automated test suite (FastAPI TestClient) — not needed at runtime.
+httpx==0.29.0

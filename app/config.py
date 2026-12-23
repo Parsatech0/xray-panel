@@ -8,8 +8,11 @@ class Settings(BaseSettings):
     SECRET_KEY: str = "dev-secret-change-me"
 
     # Panel
+    PANEL_HOST: str = "127.0.0.1"
     PANEL_PORT: int = 8080
     PANEL_PATH: str = "/"
+    # Auto-reload is handy for development; keep it off in production.
+    PANEL_RELOAD: bool = False
 
     # Default admin (only used on first bootstrap if no admin exists)
     DEFAULT_ADMIN_USERNAME: str = "admin"

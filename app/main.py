@@ -2,10 +2,13 @@
 
 import asyncio
 import contextlib
+from urllib.parse import quote
 
-from fastapi import FastAPI
-from fastapi.responses import RedirectResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import settings
@@ -15,8 +18,13 @@ from app.routers import auth as auth_router
 from app.routers import backup as backup_router
 from app.routers import clients as clients_router
 from app.routers import inbounds as inbounds_router
+from app.routers import ips as ips_router
 from app.routers import monitor as monitor_router
+from app.routers import settings as settings_router
 from app.routers import subscription as subscription_router
+from app.routers.helpers import panel_url
+
+templates = Jinja2Templates(directory="templates")
 
 
 @contextlib.asynccontextmanager
@@ -60,6 +68,12 @@ async def _monitor_loop(interval: float):
             db.close()
 
 
+def _wants_html(request: Request) -> bool:
+    """True when the client is a browser (used to pick HTML vs JSON errors)."""
+    accept = request.headers.get("accept", "")
+    return "text/html" in accept.lower()
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="Xray Management Panel", version="0.1.0", lifespan=lifespan)
 
@@ -72,6 +86,49 @@ def create_app() -> FastAPI:
         same_site="lax",
     )
 
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        """Cheap, safe hardening headers for every response."""
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        return response
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error_handler(request: Request, exc: StarletteHTTPException):
+        """Persian error pages for browsers; JSON for API clients.
+
+        401s on browser page loads are turned into a login redirect that
+        remembers where the user wanted to go.
+        """
+        prefix = settings.PANEL_PATH.rstrip("/")
+        path = request.url.path
+        is_public = path.startswith(f"{prefix}/sub/") or path.startswith("/sub/")
+
+        if exc.status_code in (401, 403) and _wants_html(request) and not is_public:
+            if exc.status_code == 401:
+                target = f"{panel_url('/login')}?next={quote(path)}"
+                return RedirectResponse(url=target, status_code=303)
+
+        if exc.status_code in (403, 404) and _wants_html(request):
+            message = (
+                "صفحه‌ای که دنبالش هستید پیدا نشد."
+                if exc.status_code == 404
+                else "دسترسی به این بخش مجاز نیست."
+            )
+            return templates.TemplateResponse(
+                "error.html",
+                {"request": request, "admin": None, "code": exc.status_code, "message": message},
+                status_code=exc.status_code,
+            )
+
+        return JSONResponse(
+            {"detail": exc.detail},
+            status_code=exc.status_code,
+            headers=getattr(exc, "headers", None),
+        )
+
     # Static files (CSS, JS)
     app.mount("/static", StaticFiles(directory="static"), name="static")
 
@@ -81,13 +138,15 @@ def create_app() -> FastAPI:
     app.include_router(admin_router.router, prefix=prefix)
     app.include_router(inbounds_router.router, prefix=prefix)
     app.include_router(clients_router.router, prefix=prefix)
+    app.include_router(ips_router.router, prefix=prefix)
     app.include_router(monitor_router.router, prefix=prefix)
     app.include_router(subscription_router.router, prefix=prefix)
     app.include_router(backup_router.router, prefix=prefix)
+    app.include_router(settings_router.router, prefix=prefix)
 
     @app.get("/")
     def root():
-        return RedirectResponse(url=prefix + "/login")
+        return RedirectResponse(url=panel_url("/login"))
 
     return app
 

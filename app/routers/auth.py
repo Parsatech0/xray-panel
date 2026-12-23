@@ -10,21 +10,37 @@ import app.security as security
 from app.database import get_db
 from app.dependencies import get_current_admin
 from app.models import Admin
-from app.routers.helpers import check_csrf, csrf_from_session, panel_url
+from app.routers.helpers import (
+    check_csrf,
+    csrf_from_session,
+    flash,
+    panel_url,
+    pop_flash,
+    safe_internal_path,
+)
 from app.schemas import AdminUpdate
 
 router = APIRouter()
 
 templates = Jinja2Templates(directory="templates")
 
+MIN_PASSWORD_LENGTH = 8
+
 
 # Make the CSRF token and current user available to all templates.
 @router.get("/login", response_class=HTMLResponse)
-def login_page(request: Request):
-    """Render the login form."""
+def login_page(request: Request, next: str = ""):
+    """Render the login form (optionally remembering where to go after)."""
+    flash_kind, flash_message = pop_flash(request)
     return templates.TemplateResponse(
         "login.html",
-        {"request": request, "csrf_token": csrf_from_session(request)},
+        {
+            "request": request,
+            "csrf_token": csrf_from_session(request),
+            "next_path": safe_internal_path(next, ""),
+            "flash_kind": flash_kind,
+            "flash_message": flash_message,
+        },
     )
 
 
@@ -36,6 +52,7 @@ def login(
     # CSRF token is optional here so a missing token yields a friendly 403
     # page instead of FastAPI's raw 422 validation error.
     csrf_token: str = Form(None),
+    next_path: str = Form(""),
     db: Session = Depends(get_db),
 ):
     """Authenticate an admin and set a session cookie + JWT cookie."""
@@ -46,7 +63,8 @@ def login(
             {
                 "request": request,
                 "csrf_token": csrf_from_session(request),
-                "error": "Invalid CSRF token. Please try again.",
+                "next_path": safe_internal_path(next_path, ""),
+                "error": "فرم منقضی شده است — لطفاً دوباره تلاش کنید.",
             },
             status_code=status.HTTP_403_FORBIDDEN,
         )
@@ -58,7 +76,8 @@ def login(
             {
                 "request": request,
                 "csrf_token": csrf_from_session(request),
-                "error": "Invalid username or password.",
+                "next_path": safe_internal_path(next_path, ""),
+                "error": "نام کاربری یا رمز عبور اشتباه است.",
             },
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
@@ -69,7 +88,8 @@ def login(
             {
                 "request": request,
                 "csrf_token": csrf_from_session(request),
-                "error": "This account is disabled.",
+                "next_path": safe_internal_path(next_path, ""),
+                "error": "این حساب غیرفعال شده است.",
             },
             status_code=status.HTTP_403_FORBIDDEN,
         )
@@ -80,7 +100,8 @@ def login(
 
     token = security.create_access_token(admin.id)
 
-    response = RedirectResponse(url=panel_url("/dashboard"), status_code=status.HTTP_302_FOUND)
+    target = safe_internal_path(next_path, panel_url("/dashboard"))
+    response = RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
     # Set the JWT directly in an HttpOnly cookie. Note: no "Bearer " prefix —
     # the Bearer scheme only applies to the Authorization header; a plain
     # token value avoids cookie quoting issues. The browser sends it on
@@ -108,10 +129,33 @@ def logout(request: Request):
 
 @router.get("/change-password", response_class=HTMLResponse)
 def change_password_page(request: Request, admin: Admin = Depends(get_current_admin)):
-    """Render the change-password form."""
+    """Render the dedicated change-password form."""
+    flash_kind, flash_message = pop_flash(request)
     return templates.TemplateResponse(
-        "login.html",  # reuse a simple form; in phase 2+ we add a dedicated template
-        {"request": request, "admin": admin, "csrf_token": csrf_from_session(request), "change_password": True},
+        "change_password.html",
+        {
+            "request": request,
+            "admin": admin,
+            "csrf_token": csrf_from_session(request),
+            "flash_kind": flash_kind,
+            "flash_message": flash_message,
+        },
+    )
+
+
+def _render_change_password(
+    request: Request, admin: Admin, *, error: str = "", success: str = "", code: int = 200
+):
+    return templates.TemplateResponse(
+        "change_password.html",
+        {
+            "request": request,
+            "admin": admin,
+            "csrf_token": csrf_from_session(request),
+            "error": error,
+            "success": success,
+        },
+        status_code=code,
     )
 
 
@@ -130,42 +174,29 @@ def change_password(
     """Change the authenticated admin's password."""
     # CSRF check
     if not check_csrf(request, csrf_token):
-        return templates.TemplateResponse(
-            "login.html",
-            {
-                "request": request,
-                "admin": admin,
-                "csrf_token": csrf_from_session(request),
-                "change_password": True,
-                "error": "Invalid CSRF token.",
-            },
-            status_code=status.HTTP_403_FORBIDDEN,
+        return _render_change_password(
+            request, admin, error="خطای CSRF — درخواست غیرمجاز است.", code=status.HTTP_403_FORBIDDEN
         )
 
     if not security.verify_password(current_password, admin.password_hash):
-        return templates.TemplateResponse(
-            "login.html",
-            {
-                "request": request,
-                "admin": admin,
-                "csrf_token": csrf_from_session(request),
-                "change_password": True,
-                "error": "Current password is incorrect.",
-            },
-            status_code=status.HTTP_400_BAD_REQUEST,
+        return _render_change_password(
+            request, admin, error="رمز عبور فعلی اشتباه است.", code=status.HTTP_400_BAD_REQUEST
         )
 
     if new_password != confirm_password:
-        return templates.TemplateResponse(
-            "login.html",
-            {
-                "request": request,
-                "admin": admin,
-                "csrf_token": csrf_from_session(request),
-                "change_password": True,
-                "error": "New password and confirmation do not match.",
-            },
-            status_code=status.HTTP_400_BAD_REQUEST,
+        return _render_change_password(
+            request,
+            admin,
+            error="رمز عبور جدید و تکرار آن یکسان نیستند.",
+            code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if len(new_password) < MIN_PASSWORD_LENGTH:
+        return _render_change_password(
+            request,
+            admin,
+            error=f"رمز عبور جدید باید حداقل {MIN_PASSWORD_LENGTH} کاراکتر باشد.",
+            code=status.HTTP_400_BAD_REQUEST,
         )
 
     crud.update_admin(db, admin, AdminUpdate(password=new_password))
@@ -173,13 +204,6 @@ def change_password(
     # Rotate session token after password change
     request.session["csrf_token"] = security.generate_csrf_token()
 
-    return templates.TemplateResponse(
-        "login.html",
-        {
-            "request": request,
-            "admin": admin,
-            "csrf_token": csrf_from_session(request),
-            "change_password": True,
-            "success": "Password changed successfully.",
-        },
+    return _render_change_password(
+        request, admin, success="رمز عبور با موفقیت تغییر کرد (password changed successfully)."
     )

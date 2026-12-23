@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+
+{% block title %}کاربر {{ client.email }}{% endblock %}
+
+{% block content %}
+
+{% if flash_kind and flash_message %}
+<div class="alert alert-{{ flash_kind }}">{{ flash_message }}</div>
+{% endif %}
+
+<div class="page-title">
+    <h2>کاربر «{{ client.email }}»</h2>
+    <span class="muted" dir="ltr">
+        {{ inbound.remark }} · {{ inbound.protocol }} : {{ inbound.port }} / {{ inbound.transport }} / {{ inbound.security }}
+    </span>
+</div>
+
+<div class="card">
+    <div class="toolbar">
+        <div>
+            {% if client.enable %}<span class="badge badge-on">فعال</span>
+            {% elif client.disabled_reason == 'traffic_limit' %}<span class="badge badge-off">غیرفعال (اتمام ترافیک)</span>
+            {% elif client.disabled_reason == 'expired' %}<span class="badge badge-off">غیرفعال (منقضی)</span>
+            {% else %}<span class="badge badge-off">غیرفعال</span>{% endif %}
+        </div>
+        <div class="toolbar-buttons">
+            <a href="{{ url_for('client_form_edit', inbound_id=inbound.id, client_id=client.id) }}" class="btn btn-sm btn-secondary">ویرایش</a>
+            <form method="POST" action="{{ url_for('client_toggle', inbound_id=inbound.id, client_id=client.id) }}" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn btn-sm btn-secondary">{% if client.enable %}غیرفعال‌سازی{% else %}فعال‌سازی{% endif %}</button>
+            </form>
+            <form method="POST" action="{{ url_for('client_reset_traffic', inbound_id=inbound.id, client_id=client.id) }}" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn btn-sm btn-secondary">صفر کردن ترافیک</button>
+            </form>
+            <form method="POST" action="{{ url_for('client_delete', inbound_id=inbound.id, client_id=client.id) }}" class="inline-form"
+                  onsubmit="return confirm('این کاربر حذف شود؟');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn btn-sm btn-danger">حذف</button>
+            </form>
+        </div>
+    </div>
+
+    <table class="table table-compact">
+        <tbody>
+            <tr><th>شناسه (UUID / رمز)</th><td dir="ltr"><code class="break-all">{{ client.uuid }}</code></td></tr>
+            {% if inbound.protocol == 'vless' %}
+            <tr><th>Flow</th><td dir="ltr">{{ client.flow or '—' }}</td></tr>
+            {% endif %}
+            <tr><th>محدودیت ترافیک</th><td dir="ltr">{% if client.total_gb %}{{ '%.2f'|format(client.total_gb) }} GB{% else %}نامحدود{% endif %}</td></tr>
+            <tr><th>ترافیک مصرفی</th><td dir="ltr">{{ '%.2f'|format(used_gb) }} GB
+                {% if client.total_gb %}
+                <div class="progress progress-wide"><div class="progress-fill" style="width: {{ used_percent }}%"></div></div>
+                <span class="muted">{{ used_percent }}% از سهمیه</span>
+                {% endif %}
+            </td></tr>
+            <tr><th>تاریخ انقضا</th><td dir="ltr">{{ client.expire_at.isoformat() if client.expire_at else 'بدون انقضا' }}</td></tr>
+            <tr><th>محدودیت IP</th><td dir="ltr">{{ client.ip_limit or 'نامحدود' }}</td></tr>
+            <tr><th>تاریخ ساخت</th><td dir="ltr">{{ client.created_at.strftime('%Y-%m-%d %H:%M') if client.created_at else '—' }}</td></tr>
+        </tbody>
+    </table>
+</div>
+
+<h3 class="section-title">لینک کانفیگ</h3>
+<div class="share-grid">
+    {% if link %}
+    <div class="share-cell">
+        <div class="share-name">کانفیگ مستقیم</div>
+        <img class="qr" src="{{ qr }}" alt="QR" width="140" height="140">
+        <code dir="ltr" class="break-all tiny">{{ link }}</code>
+        <button type="button" class="btn btn-sm btn-secondary" data-copy="{{ link }}">کپی لینک</button>
+    </div>
+    {% else %}
+    <p class="muted">برای این اینباند لینک تک‌کاربره وجود ندارد.</p>
+    {% endif %}
+
+    {% if sub_url %}
+    <div class="share-cell">
+        <div class="share-name">لینک اشتراک</div>
+        <img class="qr" src="{{ sub_qr }}" alt="QR" width="140" height="140">
+        <code dir="ltr" class="break-all tiny">{{ sub_url }}</code>
+        <button type="button" class="btn btn-sm btn-secondary" data-copy="{{ sub_url }}">کپی لینک</button>
+        <a href="{{ sub_url }}" class="btn btn-sm btn-secondary" target="_blank" rel="noopener">مشاهدهٔ صفحهٔ اشتراک</a>
+    </div>
+    {% endif %}
+</div>
+
+{% if ip_links %}
+<h3 class="section-title">اتصال از طریق آی‌پی</h3>
+<p class="muted">
+    همین کانفیگ با آدرس آی‌پی؛ اگر دامنهٔ Worker روی شبکهٔ شما بسته باشد این گزینه‌ها
+    کار می‌کنند. SNI و Host همچنان دامنهٔ عمومی است.
+</p>
+<div class="ip-link-grid">
+    {% for item in ip_links %}
+    <div class="ip-link" data-rise="{{ loop.index0 }}">
+        <div class="ip-link-top">
+            <span class="ip-label">{{ item.ip.label or 'بدون برچسب' }}</span>
+            <span class="badge badge-ipv6">{{ 'IPv6' if item.ip.ipv6 else 'IPv4' }}</span>
+        </div>
+        <code dir="ltr" class="ip-link-addr">{{ item.ip.address }}:{{ item.ip.port }}</code>
+        <button type="button" class="btn btn-xs btn-secondary"
+                data-copy="{{ item.link }}">کپی لینک</button>
+    </div>
+    {% endfor %}
+</div>
+<p class="muted tiny">
+    فهرست کامل و تست پینگ در <a href="{{ url_for('ips_page') }}">آی‌پی‌های اتصال</a>.
+</p>
+{% endif %}
+
+<div class="toolbar" style="margin-top: 24px;">
+    <a href="{{ url_for('clients_list', inbound_id=inbound.id) }}" class="btn btn-secondary">بازگشت به فهرست کاربران</a>
+</div>
+{% endblock %}

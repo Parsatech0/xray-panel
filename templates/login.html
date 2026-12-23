@@ -1,56 +1,44 @@
 {% extends "base.html" %}
 
-{% block title %}{% if change_password %}تغییر رمز عبور{% else %}ورود به پنل{% endif %}{% endblock %}
+{% block title %}ورود به پنل{% endblock %}
 
 {% block content %}
-<div class="auth-card">
-    <h2>{% if change_password %}تغییر رمز عبور{% else %}ورود به پنل مدیریت{% endif %}</h2>
+<div class="scene">
+    <div class="orb a"></div>
+    <div class="orb b"></div>
+    <div class="orb c"></div>
 
-    {% if error %}
-        <div class="alert alert-danger">{{ error }}</div>
-    {% endif %}
-    {% if success %}
-        <div class="alert alert-success">{{ success }}</div>
-    {% endif %}
+    <div class="auth-card">
+        <div class="auth-halo"><span class="brand-mark lg">X</span></div>
+        <h2>ورود به پنل مدیریت</h2>
+        <p class="hint">برای ادامه، نام کاربری و رمز عبور خود را وارد کنید.</p>
 
-    <form method="POST" action="{% if change_password %}{{ url_for('change_password') }}{% else %}{{ url_for('login') }}{% endif %}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-
-        {% if not change_password %}
-        <div class="field">
-            <label>نام کاربری</label>
-            <input type="text" name="username" required autocomplete="username">
-        </div>
-        <div class="field">
-            <label>رمز عبور</label>
-            <input type="password" name="password" required autocomplete="current-password">
-        </div>
-        {% else %}
-        <div class="field">
-            <label>رمز عبور فعلی</label>
-            <input type="password" name="current_password" required autocomplete="current-password">
-        </div>
-        <div class="field">
-            <label>رمز عبور جدید</label>
-            <input type="password" name="new_password" required autocomplete="new-password">
-        </div>
-        <div class="field">
-            <label>تأیید رمز عبور جدید</label>
-            <input type="password" name="confirm_password" required autocomplete="new-password">
-        </div>
+        {% if flash_kind and flash_message %}
+            <div class="alert alert-{{ flash_kind }}">{{ flash_message }}</div>
+        {% endif %}
+        {% if error %}
+            <div class="alert alert-danger">{{ error }}</div>
         {% endif %}
 
-        <div class="field actions">
-            <button type="submit" class="btn btn-primary">
-                {% if change_password %}ذخیره تغییرات{% else %}ورود{% endif %}
-            </button>
-        </div>
-    </form>
+        <form method="POST" action="{{ url_for('login') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="next_path" value="{{ next_path or '' }}">
 
-    {% if not change_password %}
-    <p class="hint">رمز عبور را فراموش کرده‌اید؟ با مدیر سیستم تماس بگیرید.</p>
-    {% else %}
-    <p class="hint"><a href="{{ url_for('login') }}">بازگشت به صفحه ورود</a></p>
-    {% endif %}
+            <div class="field">
+                <label>نام کاربری</label>
+                <input type="text" name="username" required autocomplete="username" autofocus>
+            </div>
+            <div class="field">
+                <label>رمز عبور</label>
+                <input type="password" name="password" required autocomplete="current-password">
+            </div>
+
+            <div class="field actions">
+                <button type="submit" class="btn btn-primary">ورود</button>
+            </div>
+        </form>
+
+        <p class="hint">رمز عبور را فراموش کرده‌اید؟ با مدیر سیستم تماس بگیرید.</p>
+    </div>
 </div>
 {% endblock %}

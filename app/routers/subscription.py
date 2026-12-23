@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 import app.crud as crud
 import app.models as models
+from app import public_urls
 from app.database import get_db
 from app.routers.helpers import csrf_from_session
 from app.share_links import build_share_link, make_qr_svg_data_uri
@@ -36,16 +37,13 @@ def ensure_token(db: Session, client: models.Client) -> str:
 
 def request_origin(request: Request) -> tuple[str, str]:
     """(scheme, host) for building absolute URLs (proxy-aware)."""
-    scheme = request.headers.get("x-forwarded-proto", "http")
-    host = request.headers.get("host", "")
-    return scheme, host
+    return public_urls.request_scheme(request), public_urls.request_host(request)
 
 
 def subscription_url(request: Request, db: Session, client: models.Client) -> str:
     """Absolute subscription URL for the client, e.g. http://h/sub/tok."""
-    scheme, host = request_origin(request)
     token = ensure_token(db, client)
-    return f"{scheme}://{host}{SUB_ROUTE}/{token}"
+    return public_urls.subscription_url(request, db, token, SUB_ROUTE)
 
 
 def _links_for_host(client: models.Client, host: str) -> list[str]:
@@ -64,7 +62,7 @@ def get_subscription(token: str, request: Request, db: Session = Depends(get_db)
         raise HTTPException(status_code=404, detail="subscription not found")
 
     _, host = request_origin(request)
-    links = _links_for_host(client, host)
+    links = _links_for_host(client, public_urls.share_host(request, db))
     if not links:
         raise HTTPException(status_code=404, detail="no link available")
 
@@ -81,9 +79,9 @@ def view_subscription(token: str, request: Request, db: Session = Depends(get_db
     if not client:
         raise HTTPException(status_code=404, detail="subscription not found")
 
-    scheme, host = request_origin(request)
-    links = _links_for_host(client, host)
-    sub_link = f"{scheme}://{host}{SUB_ROUTE}/{client.sub_token}"
+    _, host = request_origin(request)
+    links = _links_for_host(client, public_urls.share_host(request, db))
+    sub_link = public_urls.subscription_url(request, db, client.sub_token, SUB_ROUTE)
     qr = make_qr_svg_data_uri(sub_link)
     return templates.TemplateResponse(
         "subscription.html",

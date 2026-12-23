@@ -1,0 +1,15 @@
+# Local development only (`npx wrangler dev --config wrangler.panel.toml`).
+# Production is deployed through deploy/cloudflare/deploy_panel.py, which
+# creates the real KV namespace and injects the secrets.
+name = "xray-panel"
+main = "worker-panel.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+PANEL_PASSWORD = "123456"
+PANEL_SECRET = "dev-secret-not-for-production"
+
+[[kv_namespaces]]
+binding = "PANEL"
+id = "00000000000000000000000000000000"
+

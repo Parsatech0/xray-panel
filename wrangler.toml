@@ -1,0 +1,34 @@
+# Cloudflare Worker deployment for the Xray WebSocket relay.
+#
+#   1. Edit REMOTE below to your Xray server: "<public-host>:443".
+#   2. npx wrangler deploy
+#   3. In the panel go to «تنظیمات» and set the Worker domain as the public
+#      host for share links (and use a `ws` inbound with a matching path).
+#
+# Full walk-through: docs/cloudflare-worker.md
+
+name = "xray-relay"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+# Serve on the free *.workers.dev domain. Remove if you only use a custom
+# domain/route.
+workers_dev = true
+
+[vars]
+# Target Xray server and port. Prefer 443 (TLS to origin) or 80.
+REMOTE = "xray.example.com:443"
+
+# Optional: different upstreams per public path (JSON string).
+# Longest prefix wins; a target can be "host:port" or an object with
+# "remote", "path" and "hostHeader".
+# ROUTES = '{"vless":"xray.example.com:443","vmess":"xray.example.com:8443"}'
+
+# Optional: Host header forwarded to the origin (some CDNs/Xray setups need
+# the real domain here). Usually leave empty.
+# ORIGIN_HOST = "xray.example.com"
+
+# Example custom domain (uncomment and replace):
+# [[routes]]
+# pattern = "cdn.example.com"
+# custom_domain = true

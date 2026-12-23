@@ -40,6 +40,15 @@ xray/
 # Panel runtime
 logs/
 *.log
+*.pid
+.pytest_cache/
+.mypy_cache/
+
+# Cloudflare / Wrangler local state and credentials
+.wrangler/
+.dev.vars
+.env.cloudflare
+wrangler.debug.toml
 
 # Test artifacts
 .smoke_test.db

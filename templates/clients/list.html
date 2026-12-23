@@ -14,7 +14,7 @@
                 <a href="{{ url_for('client_form_new', inbound_id=inbound.id) }}" class="btn btn-primary">+ کاربر جدید</a>
                 <form method="POST" action="{{ url_for('system_monitor') }}" class="inline-form">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                    <input type="hidden" name="return_to" value="/inbounds/{{ inbound.id }}/clients">
+                    <input type="hidden" name="return_to" value="{{ request.url.path }}">
                     <button type="submit" class="btn btn-secondary" title="به‌روزرسانی ترافیک از Xray">به‌روزرسانی ترافیک</button>
                 </form>
             </div>
@@ -65,6 +65,7 @@
                     {% else %}<span class="badge badge-off">غیرفعال</span>{% endif %}
                 </td>
                 <td class="actions-cell">
+                    <a href="{{ url_for('client_view', inbound_id=inbound.id, client_id=c.id) }}" class="btn btn-sm btn-primary">مشاهده</a>
                     <a href="{{ url_for('client_form_edit', inbound_id=inbound.id, client_id=c.id) }}" class="btn btn-sm btn-secondary">ویرایش</a>
                     <form method="POST" action="{{ url_for('client_toggle', inbound_id=inbound.id, client_id=c.id) }}" class="inline-form">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

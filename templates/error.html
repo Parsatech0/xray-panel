@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+
+{% block title %}خطا {{ code }}{% endblock %}
+
+{% block content %}
+<div class="card error-card">
+    <div class="error-code">{{ code }}</div>
+    <h2>{{ message }}</h2>
+    <p class="muted">
+        اگر از لینک قدیمی استفاده می‌کنید یا آدرس را دستی وارد کرده‌اید،
+        دوباره از داشبورد شروع کنید.
+    </p>
+    <div class="toolbar-buttons">
+        <a href="{{ url_for('dashboard') }}" class="btn btn-primary">بازگشت به داشبورد</a>
+        <a href="{{ url_for('login_page') }}" class="btn btn-secondary">ورود</a>
+    </div>
+</div>
+{% endblock %}

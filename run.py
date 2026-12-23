@@ -8,9 +8,9 @@ from app.config import settings
 def main():
     uvicorn.run(
         "app.main:app",
-        host="0.0.0.0",
+        host=settings.PANEL_HOST,
         port=settings.PANEL_PORT,
-        reload=True,
+        reload=settings.PANEL_RELOAD,
     )
 
 
