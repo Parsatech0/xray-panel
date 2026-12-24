@@ -473,14 +473,16 @@ const PANEL_ICON = `<svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.or
 
 const SESSION_TTL = 7 * 24 * 60 * 60 * 1000; // 7 days
 const PUBLIC_PORT = 443;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const GB_BYTES = 1024 * 1024 * 1024;
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     // WebSocket upgrades are always relayed, never rendered.
     if ((request.headers.get("Upgrade") || "").toLowerCase() === "websocket") {
-      return relay(request, env, url);
+      return relay(request, env, url, ctx);
     }
 
     const state = await loadState(env);
@@ -492,6 +494,7 @@ export default {
         panel: "xray-panel",
         inbounds: state.inbounds.length,
         clients: countClients(state),
+        activeClients: countActiveClients(state),
         time: new Date().toISOString(),
       });
     }
@@ -542,8 +545,10 @@ export default {
       }
       let m = url.pathname.match(/^\/inbounds\/([a-z0-9]+)\/delete$/);
       if (m) {
+        const removed = state.inbounds.find((item) => item.id === m[1]);
         state.inbounds = state.inbounds.filter((item) => item.id !== m[1]);
         await saveState(env, state);
+        await removeClientsUsage(env, removed ? removed.clients : []);
         return redirect("/?msg=deleted");
       }
       m = url.pathname.match(/^\/inbounds\/([a-z0-9]+)\/update$/);
@@ -556,10 +561,13 @@ export default {
       }
       m = url.pathname.match(/^\/clients\/([a-z0-9]+)\/delete$/);
       if (m) {
+        const removed = [];
         for (const inbound of state.inbounds) {
+          removed.push(...inbound.clients.filter((c) => c.id === m[1]));
           inbound.clients = inbound.clients.filter((c) => c.id !== m[1]);
         }
         await saveState(env, state);
+        await removeClientsUsage(env, removed);
         return redirect("/?msg=deleted");
       }
       if (url.pathname === "/ips/import") {
@@ -569,6 +577,13 @@ export default {
         state.cleanIps = [];
         await saveState(env, state);
         return redirect("/?msg=ipsreset");
+      }
+      m = url.pathname.match(/^\/clients\/([a-z0-9]+)\/(limits|extend|toggle|reset-usage)$/);
+      if (m) {
+        if (m[2] === "limits") return updateClientLimits(env, state, m[1], form, csrf, url);
+        if (m[2] === "extend") return extendClient(env, state, m[1], form, csrf, url);
+        if (m[2] === "toggle") return toggleClient(env, state, m[1]);
+        return resetClientUsage(env, state, m[1]);
       }
       return json({ ok: false, error: "not found" }, 404);
     }
@@ -583,14 +598,195 @@ export default {
 
 /* ------------------------------------------------------------------ state */
 
+function normalizeClient(client) {
+  if (!client || typeof client !== "object") return client;
+  const out = { ...client };
+  out.enabled = client.enabled !== false;
+  let expiresAt = null;
+  if (typeof client.expiresAt === "string" && client.expiresAt) {
+    const parsed = Date.parse(client.expiresAt);
+    if (Number.isFinite(parsed)) expiresAt = new Date(parsed).toISOString();
+  }
+  out.expiresAt = expiresAt;
+  const limit = Number(client.trafficLimitBytes);
+  out.trafficLimitBytes = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : null;
+  const used = Number(client.usedBytes);
+  out.usedBytes = Number.isFinite(used) && used > 0 ? Math.floor(used) : 0;
+  return out;
+}
+
+function clientState(client, now = Date.now()) {
+  const expiresMs = client.expiresAt ? Date.parse(client.expiresAt) : null;
+  const hasExpiry = expiresMs !== null && Number.isFinite(expiresMs);
+  const expired = hasExpiry && expiresMs <= now;
+  const limitValue = client.trafficLimitBytes;
+  const limit = Number(limitValue);
+  const hasLimit =
+    limitValue !== null && limitValue !== undefined && Number.isFinite(limit) && limit > 0;
+  const used = Math.max(0, Number(client.usedBytes) || 0);
+  const quotaExceeded = hasLimit && used >= limit;
+  const disabled = client.enabled === false;
+  const active = !disabled && !expired && !quotaExceeded;
+  const reason = disabled ? "disabled" : expired ? "expired" : quotaExceeded ? "quota" : "";
+  const daysLeft = hasExpiry ? Math.max(0, Math.ceil((expiresMs - now) / DAY_MS)) : null;
+  return {
+    active,
+    reason,
+    expired,
+    quotaExceeded,
+    disabled,
+    daysLeft,
+    expiresMs,
+    hasExpiry,
+    hasLimit,
+    limit,
+    used,
+  };
+}
+
+function normalizeDigits(value) {
+  return String(value ?? "")
+    .replace(/[۰-۹]/g, (digit) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit)))
+    .replace(/[٠-٩]/g, (digit) => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit)))
+    .replace(/٫/g, ".")
+    .trim();
+}
+
+/* Parses `days` (days from now) and/or `expires` (YYYY-MM-DD, end of day UTC). */
+function parseExpiryForm(form, baseNow = Date.now()) {
+  const daysRaw = normalizeDigits(form.get("days"));
+  const dateRaw = normalizeDigits(form.get("expires"));
+  if (daysRaw && daysRaw !== "0") {
+    if (!/^\d{1,4}$/.test(daysRaw)) {
+      return { error: "مدت اعتبار باید عدد صحیح بین ۱ تا ۳۶۵۰ روز باشد." };
+    }
+    const days = Number(daysRaw);
+    if (days < 1 || days > 3650) {
+      return { error: "مدت اعتبار باید بین ۱ تا ۳۶۵۰ روز باشد." };
+    }
+    return { expiresAt: new Date(baseNow + days * DAY_MS).toISOString() };
+  }
+  if (dateRaw) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateRaw)) {
+      return { error: "تاریخ انقضا باید به شکل YYYY-MM-DD باشد." };
+    }
+    const parsed = Date.parse(`${dateRaw}T23:59:59.999Z`);
+    if (!Number.isFinite(parsed)) {
+      return { error: "تاریخ انقضای واردشده معتبر نیست." };
+    }
+    return { expiresAt: new Date(parsed).toISOString() };
+  }
+  return { expiresAt: null };
+}
+
+/* Parses `limitGB` (gigabytes, decimals allowed; empty or 0 = unlimited). */
+function parseQuotaForm(form) {
+  const raw = normalizeDigits(form.get("limitGB"));
+  if (!raw) return { trafficLimitBytes: null };
+  if (!/^\d+(\.\d{1,3})?$/.test(raw)) {
+    return { error: "حجم مجاز باید عدد مثبت بر حسب گیگابایت باشد (مثلاً 30 یا 0.5)." };
+  }
+  const gb = Number(raw);
+  if (!Number.isFinite(gb) || gb <= 0) return { trafficLimitBytes: null };
+  if (gb > 102400) {
+    return { error: "حجم مجاز حداکثر ۱۰۲۴۰۰ گیگابایت (۱۰۰ ترابایت) است." };
+  }
+  return { trafficLimitBytes: Math.max(1, Math.round(gb * GB_BYTES)) };
+}
+
+function formatBytes(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / GB_BYTES).toFixed(2)} GB`;
+}
+
+function formatDate(iso) {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return "-";
+  return d.toISOString().slice(0, 10);
+}
+
+function blockedMessage(status) {
+  if (status && status.reason === "disabled") return "این اشتراک توسط مدیر غیرفعال شده است.";
+  if (status && status.reason === "expired") return "زمان اعتبار این اشتراک به پایان رسیده است.";
+  if (status && status.reason === "quota") return "حجم مجاز این اشتراک تمام شده است.";
+  return "این اشتراک در حال حاضر فعال نیست.";
+}
+
+function clientBadges(client, now = Date.now()) {
+  const st = clientState(client, now);
+  const badges = [];
+  if (st.disabled) badges.push(`<span class="badge danger">غیرفعال</span>`);
+  else if (st.expired) badges.push(`<span class="badge danger">منقضی</span>`);
+  else if (st.quotaExceeded) badges.push(`<span class="badge danger">اتمام حجم</span>`);
+  else badges.push(`<span class="badge">فعال</span>`);
+  if (st.hasExpiry && !st.expired) {
+    badges.push(`<span class="badge cyan"><span dir="ltr">${st.daysLeft}</span> روز مانده</span>`);
+  }
+  if (st.hasLimit) {
+    badges.push(`<span class="badge cyan" dir="ltr">${formatBytes(st.used)} / ${formatBytes(st.limit)}</span>`);
+  }
+  return badges.join(" ");
+}
+
+function usageLine(client, now = Date.now()) {
+  const st = clientState(client, now);
+  const expiry = st.hasExpiry
+    ? `اعتبار تا <b dir="ltr">${formatDate(client.expiresAt)}</b>${st.expired ? "" : ` · <b>${st.daysLeft}</b> روز مانده`}`
+    : "بدون تاریخ انقضا";
+  const usage = st.hasLimit
+    ? `مصرف <b dir="ltr">${formatBytes(st.used)}</b> از <b dir="ltr">${formatBytes(st.limit)}</b>`
+    : `مصرف <b dir="ltr">${formatBytes(st.used)}</b> · حجم نامحدود`;
+  return `${expiry} · ${usage}`;
+}
+
+function usageMeter(client) {
+  const st = clientState(client);
+  if (!st.hasLimit) return "";
+  const pct = Math.max(0, Math.min(100, Math.round((st.used / st.limit) * 100)));
+  return `<div class="meter${st.quotaExceeded || pct >= 90 ? " hot" : ""}" title="${pct}%"><i style="width:${pct}%"></i></div>`;
+}
+
 async function loadState(env) {
   if (!env.PANEL) throw new Error("PANEL KV binding is missing");
   const raw = await env.PANEL.get("state");
   if (!raw) return { inbounds: [], cleanIps: [] };
   try {
     const parsed = JSON.parse(raw);
+    const inbounds = Array.isArray(parsed.inbounds)
+      ? parsed.inbounds.map((inbound) => ({
+          ...inbound,
+          clients: Array.isArray(inbound.clients)
+            ? inbound.clients.map(normalizeClient)
+            : [],
+        }))
+      : [];
+    // Usage counters live in their own KV keys so relayed traffic never
+    // overwrites concurrent dashboard edits in `state`.
+    const clients = [];
+    for (const inbound of inbounds) {
+      for (const client of inbound.clients) clients.push(client);
+    }
+    if (clients.length) {
+      try {
+        const usage = await Promise.all(
+          clients.map((client) =>
+            env.PANEL.get(`usage:${client.id}`).catch(() => null),
+          ),
+        );
+        clients.forEach((client, index) => {
+          const rawUsage = usage[index];
+          if (rawUsage === null || rawUsage === undefined) return;
+          const value = Number(rawUsage);
+          if (Number.isFinite(value) && value >= 0) client.usedBytes = Math.floor(value);
+        });
+      } catch {}
+    }
     return {
-      inbounds: Array.isArray(parsed.inbounds) ? parsed.inbounds : [],
+      inbounds,
       cleanIps: Array.isArray(parsed.cleanIps)
         ? parsed.cleanIps
             .filter((item) => item && isIpLiteral(item.address))
@@ -618,12 +814,52 @@ function countClients(state) {
   return state.inbounds.reduce((sum, item) => sum + item.clients.length, 0);
 }
 
+function countActiveClients(state) {
+  const now = Date.now();
+  let total = 0;
+  for (const inbound of state.inbounds) {
+    for (const client of inbound.clients) {
+      if (clientState(client, now).active) total += 1;
+    }
+  }
+  return total;
+}
+
 function findClient(state, token) {
   for (const inbound of state.inbounds) {
     const client = inbound.clients.find((c) => c.token === token);
     if (client) return { inbound, client };
   }
   return null;
+}
+
+function findClientById(state, id) {
+  for (const inbound of state.inbounds) {
+    const client = inbound.clients.find((c) => c.id === id);
+    if (client) return { inbound, client };
+  }
+  return null;
+}
+
+async function addClientUsage(env, clientId, delta) {
+  if (!env.PANEL || !clientId || !(delta > 0)) return 0;
+  try {
+    const key = `usage:${clientId}`;
+    const current = Number(await env.PANEL.get(key)) || 0;
+    const next = Math.floor(current + Number(delta || 0));
+    await env.PANEL.put(key, String(next));
+    return next;
+  } catch {
+    return 0;
+  }
+}
+
+async function removeClientsUsage(env, clients) {
+  for (const client of clients || []) {
+    try {
+      await env.PANEL.delete(`usage:${client.id}`);
+    } catch {}
+  }
 }
 
 /* ------------------------------------------------------------------- auth */
@@ -892,15 +1128,86 @@ async function createClient(env, state, inboundId, form, csrf, url) {
     );
   }
 
+  const expiry = parseExpiryForm(form);
+  if (expiry.error) {
+    return html(renderDashboard(state, csrf, url, expiry.error), 400);
+  }
+  const quota = parseQuotaForm(form);
+  if (quota.error) {
+    return html(renderDashboard(state, csrf, url, quota.error), 400);
+  }
+
   inbound.clients.push({
     id: randomId(),
     email,
     uuid: crypto.randomUUID(),
     token: randomToken(),
     created: new Date().toISOString(),
+    enabled: true,
+    expiresAt: expiry.expiresAt,
+    trafficLimitBytes: quota.trafficLimitBytes,
+    usedBytes: 0,
   });
   await saveState(env, state);
   return redirect("/?msg=client");
+}
+
+async function updateClientLimits(env, state, id, form, csrf, url) {
+  const found = findClientById(state, id);
+  if (!found) return redirect("/?msg=missing");
+  const expiry = parseExpiryForm(form);
+  if (expiry.error) {
+    return html(renderDashboard(state, csrf, url, expiry.error), 400);
+  }
+  const quota = parseQuotaForm(form);
+  if (quota.error) {
+    return html(renderDashboard(state, csrf, url, quota.error), 400);
+  }
+  const { client } = found;
+  client.expiresAt = expiry.expiresAt;
+  client.trafficLimitBytes = quota.trafficLimitBytes;
+  client.enabled = client.enabled !== false;
+  await saveState(env, state);
+  return redirect("/?msg=limits");
+}
+
+async function extendClient(env, state, id, form, csrf, url) {
+  const found = findClientById(state, id);
+  if (!found) return redirect("/?msg=missing");
+  const days = Number(normalizeDigits(form.get("days")));
+  if (!Number.isInteger(days) || days < 1 || days > 3650) {
+    return html(
+      renderDashboard(state, csrf, url, "مدت تمدید باید عدد صحیح بین ۱ تا ۳۶۵۰ روز باشد."),
+      400,
+    );
+  }
+  const { client } = found;
+  const now = Date.now();
+  const current = client.expiresAt ? Date.parse(client.expiresAt) : NaN;
+  // Extend from the current expiry if it is still in the future, otherwise from now.
+  const base = Number.isFinite(current) && current > now ? current : now;
+  client.expiresAt = new Date(base + days * DAY_MS).toISOString();
+  await saveState(env, state);
+  return redirect("/?msg=extend");
+}
+
+async function toggleClient(env, state, id) {
+  const found = findClientById(state, id);
+  if (!found) return redirect("/?msg=missing");
+  found.client.enabled = found.client.enabled === false;
+  await saveState(env, state);
+  return redirect("/?msg=toggle");
+}
+
+async function resetClientUsage(env, state, id) {
+  const found = findClientById(state, id);
+  if (!found) return redirect("/?msg=missing");
+  found.client.usedBytes = 0;
+  try {
+    await env.PANEL.put(`usage:${id}`, "0");
+  } catch {}
+  await saveState(env, state);
+  return redirect("/?msg=usage");
 }
 
 /* ------------------------------------------------------------- share links */
@@ -960,6 +1267,29 @@ async function subscription(state, request, token, view) {
   if (!found) return html(renderNotFound(), 404);
   const host = publicHost(request);
   const { inbound, client } = found;
+  const status = clientState(client);
+
+  if (!status.active) {
+    if (view === "ips") {
+      if (new URL(request.url).searchParams.get("format") === "json") {
+        return json(
+          {
+            ok: false,
+            reason: status.reason,
+            error: blockedMessage(status),
+            email: client.email,
+          },
+          403,
+        );
+      }
+      return new Response(`blocked: ${status.reason}\n`, {
+        status: 403,
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
+    return html(renderBlocked(client, status), 403);
+  }
+
   const { main, ips } = linksFor(inbound, client, host, state);
 
   if (view === "ips") {
@@ -1002,7 +1332,7 @@ async function subscription(state, request, token, view) {
 
 /* -------------------------------------------------------------------- relay */
 
-async function relay(request, env, url) {
+async function relay(request, env, url, ctx) {
   const state = await loadState(env);
   const inbound = state.inbounds
     .filter((item) => matchesPath(url.pathname, item.path))
@@ -1013,7 +1343,7 @@ async function relay(request, env, url) {
   }
 
   if (!inbound.remote) {
-    return edgeVless(request, inbound);
+    return edgeVless(request, inbound, env, state, ctx);
   }
 
   const [hostname, port] = splitRemote(inbound.remote);
@@ -1056,7 +1386,7 @@ async function relay(request, env, url) {
 
 /* edge mode: the Worker itself speaks VLESS, no origin server needed */
 
-function edgeVless(request, inbound) {
+function edgeVless(request, inbound, env, state, ctx) {
   if (inbound.protocol !== "vless") {
     return new Response("edge mode supports vless only", { status: 400 });
   }
@@ -1064,13 +1394,15 @@ function edgeVless(request, inbound) {
   const client = pair[0];
   const server = pair[1];
   server.accept();
-  serveVless(server, inbound);
+  serveVless(server, inbound, env, state, ctx);
   return new Response(null, { status: 101, webSocket: client });
 }
 
-function serveVless(ws, inbound) {
-  const allowed = new Set(
-    inbound.clients.map((client) => String(client.uuid || "").toLowerCase()),
+const USAGE_FLUSH_MS = 15000;
+
+function serveVless(ws, inbound, env, state, ctx) {
+  const allowed = new Map(
+    inbound.clients.map((client) => [String(client.uuid || "").toLowerCase(), client]),
   );
 
   let buffer = new Uint8Array(0);
@@ -1079,7 +1411,83 @@ function serveVless(ws, inbound) {
   let chain = Promise.resolve();
   let closed = false;
 
+  // Per-client usage accounting. Counters are committed to `usage:<id>` in KV
+  // (debounced) so they never overwrite the shared `state` document.
+  let client = null;
+  let accounted = 0;
+  let flushed = 0;
+  let flushTimer = null;
+  let usageChain = Promise.resolve();
+  let finished = false;
+
+  const commitUsage = () => {
+    if (!client) return usageChain;
+    const delta = accounted - flushed;
+    if (delta <= 0) return usageChain;
+    flushed = accounted;
+    usageChain = usageChain
+      .then(() => addClientUsage(env, client.id, delta))
+      .catch(() => {});
+    return usageChain;
+  };
+
+  const keepAlive = (promise) => {
+    try {
+      if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(promise);
+    } catch {}
+  };
+
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    closed = true;
+    keepAlive(commitUsage());
+  };
+
+  const stopForLimit = (reason) => {
+    if (closed) return;
+    finish();
+    try { ws.close(1008, reason); } catch {}
+    try { if (socket) socket.close(); } catch {}
+  };
+
+  const countBytes = (bytes) => {
+    if (!client || !(bytes > 0) || closed) return;
+    const status = clientState(client);
+    const projected = (Number(client.usedBytes) || 0) + accounted + bytes;
+    if (status.hasLimit && projected > status.limit) {
+      accounted += bytes;
+      stopForLimit("quota exceeded");
+      return;
+    }
+    accounted += bytes;
+    if (!flushTimer) {
+      flushTimer = setTimeout(() => {
+        flushTimer = null;
+        if (!client || closed) return;
+        // Re-check expiry / disable / quota on long-lived connections.
+        const live = clientState(client);
+        if (live.hasLimit && (Number(client.usedBytes) || 0) + accounted >= live.limit) {
+          stopForLimit("quota exceeded");
+          return;
+        }
+        if (live.disabled || live.expired) stopForLimit(`subscription ${live.reason}`);
+        keepAlive(commitUsage());
+      }, USAGE_FLUSH_MS);
+    }
+  };
+
+  ws.addEventListener("close", () => {
+    finish();
+    try { if (socket) socket.close(); } catch {}
+  });
+
   const fail = () => {
+    finish();
     try { ws.close(1008, "bad vless request"); } catch {}
   };
 
@@ -1103,16 +1511,9 @@ function serveVless(ws, inbound) {
     connection.closed
       .catch(() => {})
       .finally(() => {
-        if (!closed) {
-          closed = true;
-          try { ws.close(1000, "done"); } catch {}
-        }
+        finish();
+        try { ws.close(1000, "done"); } catch {}
       });
-
-    ws.addEventListener("close", () => {
-      closed = true;
-      try { connection.close(); } catch {}
-    });
 
     async function pump() {
       const reader = connection.readable.getReader();
@@ -1122,6 +1523,8 @@ function serveVless(ws, inbound) {
           const { value, done } = await reader.read();
           if (done) break;
           if (!value || value.byteLength === 0) continue;
+          countBytes(value.byteLength);
+          if (closed) break;
           const payload = headerSent
             ? value
             : joinBytes(new Uint8Array([0, 0]), new Uint8Array(value));
@@ -1129,10 +1532,8 @@ function serveVless(ws, inbound) {
           ws.send(payload);
         }
       } catch {}
-      if (!closed) {
-        closed = true;
-        try { ws.close(1000, "done"); } catch {}
-      }
+      finish();
+      try { ws.close(1000, "done"); } catch {}
     }
   };
 
@@ -1141,6 +1542,8 @@ function serveVless(ws, inbound) {
     const chunk = new Uint8Array(event.data);
 
     if (socket) {
+      countBytes(chunk.byteLength);
+      if (closed) return;
       queue(chunk);
       return;
     }
@@ -1150,7 +1553,10 @@ function serveVless(ws, inbound) {
     if (buffer[0] !== 0) return fail();
 
     const uuid = uuidFrom(buffer.subarray(1, 17));
-    if (!allowed.has(uuid)) return fail();
+    const candidate = allowed.get(uuid);
+    if (!candidate) return fail();
+    if (!clientState(candidate).active) return fail();
+    client = candidate;
 
     const optionLength = buffer[17];
     const base = 18 + optionLength;
@@ -1442,6 +1848,17 @@ box-shadow:0 12px 28px rgba(45,212,191,.28),inset 0 1px 0 rgba(255,255,255,.35)}
 .badge{font-size:10.5px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);
 color:#9df3e2;background:rgba(45,212,191,.07);letter-spacing:.2px}
 .badge.cyan{border-color:rgba(103,232,249,.35);color:#a5f3fc;background:rgba(34,211,238,.08)}
+.badge.danger{border-color:rgba(255,84,112,.45);color:#ffb3c0;background:rgba(255,84,112,.1)}
+.badge.warn{border-color:rgba(250,204,21,.4);color:#fde68a;background:rgba(250,204,21,.08)}
+.meter{height:7px;border-radius:999px;background:rgba(94,234,212,.1);overflow:hidden;
+margin-top:7px;border:1px solid var(--line);max-width:420px}
+.meter i{display:block;height:100%;border-radius:999px;
+background:linear-gradient(90deg,#0f766e,#2dd4bf 55%,#67e8f9);transition:width .5s var(--ease)}
+.meter.hot i{background:linear-gradient(90deg,#f59e0b,#ff5470)}
+.usage{margin-top:7px;font-size:11.5px;color:var(--mut);line-height:1.9}
+.usage b{color:#d9fbf5;font-weight:700}
+.limit-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.limit-note{font-size:11px;color:var(--mut);margin:8px 0 0;line-height:1.8}
 /* inbound / client ----------------------------------------------------- */
 .inbound{border:1px solid var(--line);border-radius:15px;padding:14px 16px;margin-bottom:12px;
 background:linear-gradient(170deg,rgba(8,20,25,.7),rgba(4,11,15,.75));
@@ -1504,7 +1921,7 @@ opacity:0;pointer-events:none;transition:opacity .3s var(--ease),transform .3s v
 .brand-tag{text-align:center;font-size:10.5px;letter-spacing:4px;color:#9df3e2;margin:2px 0 6px;font-weight:700}
 @media(max-width:560px){.wrap{padding:16px 12px 34px}.card{padding:15px 14px;border-radius:15px}
 h1{font-size:20px}.stat b{font-size:22px}.card.hero{padding:18px 15px}
-.grid{grid-template-columns:1fr 1fr}.grid .stat:last-child{grid-column:span 2}}
+.grid{grid-template-columns:1fr 1fr}}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;animation-iteration-count:1!important;
 transition-duration:.01ms!important}.card:hover{transform:none}}
 `;
@@ -1630,6 +2047,10 @@ function renderDashboard(state, csrf, url, error = "") {
     msg === "client" ? "کاربر ساخته شد." :
     msg === "updated" ? "اینباند به‌روزرسانی شد." :
     msg === "deleted" ? "حذف شد." :
+    msg === "limits" ? "محدودیت‌های کاربر ذخیره شد." :
+    msg === "extend" ? "اشتراک کاربر تمدید شد." :
+    msg === "toggle" ? "وضعیت کاربر تغییر کرد." :
+    msg === "usage" ? "شمارندهٔ مصرف کاربر صفر شد." :
     msg === "ips" ? `فهرست آی‌پی تمیز ذخیره شد (${state.cleanIps.length} آی‌پی).${skipped ? ` ${skipped} مورد نامعتبر نادیده گرفته شد.` : ""}` :
     msg === "ipsreset" ? "فهرست به آی‌پی‌های پیش‌فرض برگشت." : "";
 
@@ -1647,13 +2068,14 @@ function renderDashboard(state, csrf, url, error = "") {
         <h1 style="margin-bottom:4px"><span class="glowtext">داشبورد</span></h1>
         <span class="muted">مدیریت اینباندها، کاربران و لینک‌های اشتراک — همه روی لبهٔ کلادفلر.</span>
       </div>
-      <span class="dot" dir="ltr">${state.inbounds.length} inbound · ${countClients(state)} client</span>
+      <span class="dot" dir="ltr">${state.inbounds.length} inbound · ${countClients(state)} client · ${countActiveClients(state)} active</span>
     </div>
     ${error ? `<div class="alert err">${esc(error)}</div>` : ""}
     ${flash ? `<div class="alert ok">${esc(flash)}</div>` : ""}
     <div class="grid reveal">
       <div class="stat"><b data-count="${state.inbounds.length}">${state.inbounds.length}</b><span>اینباند فعال</span></div>
       <div class="stat"><b data-count="${countClients(state)}">${countClients(state)}</b><span>کاربر</span></div>
+      <div class="stat"><b data-count="${countActiveClients(state)}">${countActiveClients(state)}</b><span>اشتراک فعال</span></div>
       <div class="stat">
         <b class="small" title="${esc(host)}">${esc(host)}</b>
         <span>دامنهٔ عمومی (SNI / Host)</span>
@@ -1779,6 +2201,10 @@ function inboundCard(inbound, csrf, host, state) {
       <div class="row">
         <div><label>کاربر جدید (ایمیل / شناسه)</label>
           <input name="email" placeholder="alice" required autocomplete="off" dir="ltr" style="text-align:left"></div>
+        <div><label>مدت اعتبار (روز)</label>
+          <input name="days" inputmode="numeric" placeholder="مثلاً 30؛ خالی = نامحدود" autocomplete="off"></div>
+        <div><label>حجم مجاز (GB)</label>
+          <input name="limitGB" inputmode="decimal" placeholder="خالی = نامحدود" autocomplete="off" dir="ltr"></div>
         <div><button class="btn primary" type="submit">افزودن کاربر</button></div>
       </div>
     </form>
@@ -1791,14 +2217,19 @@ function clientCard(inbound, client, csrf, host, state) {
   const subView = `${sub}/view`;
   const ipsUrl = `${sub}/ips`;
   const allIps = ips.map((item) => item.link).join("\n");
+  const st = clientState(client);
+  const enabled = client.enabled !== false;
+  const expiresValue = client.expiresAt ? String(client.expiresAt).slice(0, 10) : "";
+  const limitValue = st.hasLimit ? String(Number((st.limit / GB_BYTES).toFixed(2))) : "";
+  const id = esc(client.id);
 
   return `<div class="client">
     <div class="client-top">
-      <div><strong>${esc(client.email)}</strong> <span class="badge">${esc(inbound.protocol)}</span></div>
+      <div><strong>${esc(client.email)}</strong> <span class="badge">${esc(inbound.protocol)}</span> ${clientBadges(client)}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <a class="btn sm" href="${esc(subView)}" target="_blank" rel="noopener">صفحهٔ اشتراک</a>
         <a class="btn sm" href="${esc(ipsUrl)}" target="_blank" rel="noopener">لیست IP‌ها</a>
-        <form method="POST" action="/clients/${esc(client.id)}/delete"
+        <form method="POST" action="/clients/${id}/delete"
               onsubmit="return confirm('این کاربر حذف شود؟')">
           <input type="hidden" name="csrf" value="${csrf}">
           <button class="btn sm danger" type="submit">حذف</button>
@@ -1806,6 +2237,8 @@ function clientCard(inbound, client, csrf, host, state) {
       </div>
     </div>
     <div class="muted">UUID <code dir="ltr">${esc(client.uuid)}</code></div>
+    <div class="usage">${usageLine(client)}</div>
+    ${usageMeter(client)}
 
     <div class="links">
       <div class="linkline">
@@ -1817,6 +2250,38 @@ function clientCard(inbound, client, csrf, host, state) {
         <button class="btn sm primary" type="button" data-copy="${esc(sub)}">کپی اشتراک</button>
       </div>
     </div>
+
+    <details>
+      <summary>محدودیت‌ها، تمدید و وضعیت</summary>
+      <form method="POST" action="/clients/${id}/limits" style="margin-top:10px">
+        <input type="hidden" name="csrf" value="${csrf}">
+        <div class="row">
+          <div><label>تاریخ انقضا (UTC)</label>
+            <input type="date" name="expires" value="${esc(expiresValue)}" dir="ltr"></div>
+          <div><label>یا مدت اعتبار از الان (روز)</label>
+            <input name="days" inputmode="numeric" placeholder="مثلاً 30" autocomplete="off"></div>
+          <div><label>حجم مجاز (گیگابایت)</label>
+            <input name="limitGB" inputmode="decimal" value="${esc(limitValue)}" placeholder="خالی یا 0 = نامحدود" autocomplete="off" dir="ltr"></div>
+          <div><button class="btn primary" type="submit">ذخیرهٔ محدودیت‌ها</button></div>
+        </div>
+        <p class="limit-note">اگر «مدت اعتبار از الان» را پر کنید، تاریخ انقضا از همین لحظه حساب می‌شود. خالی گذاشتن هر دو یعنی بدون تاریخ انقضا؛ «0» در حجم یعنی نامحدود. اعمال محدودیت‌ها روی اتصال‌های حالت لبه (VLESS) آنی است.</p>
+      </form>
+      <form method="POST" action="/clients/${id}/extend" class="limit-actions">
+        <input type="hidden" name="csrf" value="${csrf}">
+        <span class="muted" style="font-size:11.5px">تمدید سریع:</span>
+        ${[1, 7, 30].map((days) => `<button class="btn sm" type="submit" name="days" value="${days}">+${days} روز</button>`).join("")}
+      </form>
+      <div class="limit-actions">
+        <form method="POST" action="/clients/${id}/toggle">
+          <input type="hidden" name="csrf" value="${csrf}">
+          <button class="btn sm ${enabled ? "danger" : "primary"}" type="submit">${enabled ? "غیرفعال کردن" : "فعال کردن"}</button>
+        </form>
+        <form method="POST" action="/clients/${id}/reset-usage" onsubmit="return confirm('شمارندهٔ مصرف این کاربر صفر شود؟')">
+          <input type="hidden" name="csrf" value="${csrf}">
+          <button class="btn sm ghost" type="submit">صفر کردن مصرف</button>
+        </form>
+      </div>
+    </details>
 
     <details>
       <summary>اتصال از طریق آی‌پی (${ips.length})</summary>
@@ -1857,6 +2322,8 @@ function renderSubView(inbound, client, main, ips, host) {
       <p class="muted">دامنهٔ عمومی: <code dir="ltr">${esc(host)}</code> ·
       مسیر <code dir="ltr">${esc(inbound.path)}</code> ·
       پروتکل <code>${esc(inbound.protocol)}</code></p>
+      <p class="muted" style="margin:6px 0 0">${clientBadges(client)}</p>
+      <div class="usage">${usageLine(client)}</div>
 
       <div class="card" style="margin-top:14px">
         <h2 style="margin:0 0 8px">آی‌پی‌های تمیز (${ips.length})</h2>
@@ -1891,6 +2358,18 @@ function renderSubView(inbound, client, main, ips, host) {
       </div>
     </div>`,
     { topRight: `<span class="dot" dir="ltr">${ips.length + 1} endpoint</span>` },
+  );
+}
+
+function renderBlocked(client, status) {
+  return layout(
+    "اشتراک غیرفعال | Xray Panel",
+    `<div class="card hero reveal" style="text-align:center;padding:34px 22px">
+      <h1><span class="glowtext">اشتراک غیرفعال است</span></h1>
+      <p class="muted" style="margin:6px 0 10px">${esc(blockedMessage(status))}</p>
+      <p class="muted" style="margin:0 0 10px">کاربر: <b dir="ltr">${esc(client.email)}</b>${status.hasExpiry ? ` · انقضا: <b dir="ltr">${formatDate(client.expiresAt)}</b>` : ""} · مصرف: <b dir="ltr">${formatBytes(status.used)}</b>${status.hasLimit ? ` از <b dir="ltr">${formatBytes(status.limit)}</b>` : ""}</p>
+      <p class="muted" style="margin:0">برای فعال‌سازی مجدد با مدیر پنل تماس بگیرید.</p>
+    </div>`,
   );
 }
 

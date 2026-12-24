@@ -20,6 +20,8 @@ Manage inbounds, clients, subscriptions and clean-IP link variants from one dark
 
 > **Need clean IPs that work on your network?** Download the companion **[IP Scanner](https://github.com/Parsatech0/ip-scanner/releases/latest)** — open source, for Windows · Linux · macOS · Android — scan from your own connection, then paste the results into the panel. Jump to [Finding clean IPs with IP Scanner](#ip-scanner).
 
+> **Not comfortable with the terminal?** Copy the ready-made prompt from **[AI_SETUP_PROMPT.md](AI_SETUP_PROMPT.md)**, paste your own Cloudflare API token, and let an AI assistant deploy the panel and hand you the login URL. See [Quick start B](#quick-start-b--workers-native-panel-no-server).
+
 ---
 
 ## Table of contents
@@ -32,13 +34,14 @@ Manage inbounds, clients, subscriptions and clean-IP link variants from one dark
 6. [Quick start B — Workers-native panel (no server)](#quick-start-b--workers-native-panel-no-server)
 7. [Quick start C — Edge proxy in front of a tunnel](#quick-start-c--edge-proxy-in-front-of-a-tunnel)
 8. [Subscriptions and clean-IP links](#subscriptions-and-clean-ip-links)
-9. [Finding clean IPs with IP Scanner](#ip-scanner)
-10. [Connecting with a real Xray client](#connecting-with-a-real-xray-client)
-11. [Testing & verification](#testing--verification)
-12. [Project structure](#project-structure)
-13. [Security notes](#security-notes)
-14. [Troubleshooting](#troubleshooting)
-15. [Documentation index](#documentation-index)
+9. [Client limits & expiry (Workers panel)](#client-limits)
+10. [Finding clean IPs with IP Scanner](#ip-scanner)
+11. [Connecting with a real Xray client](#connecting-with-a-real-xray-client)
+12. [Testing & verification](#testing--verification)
+13. [Project structure](#project-structure)
+14. [Security notes](#security-notes)
+15. [Troubleshooting](#troubleshooting)
+16. [Documentation index](#documentation-index)
 
 ---
 
@@ -47,7 +50,7 @@ Manage inbounds, clients, subscriptions and clean-IP link variants from one dark
 **Xray Panel** gives you a single place to run an Xray-core server:
 
 - **Inbounds** (VLESS, VMess, Trojan, Shadowsocks · TCP/WebSocket/gRPC · none/TLS/Reality)
-- **Clients** with UUID, traffic quota, expiry date, IP limit and auto-disable
+- **Clients & limits** on both panels: UUID, **expiry (N days or a date)**, **traffic quota (GB)**, enable/disable, quick +1/+7/+30-day renewal, usage reset and auto-disable
 - **Subscriptions** (`/sub/<token>`) that v2rayNG, Nekoray, Streisand and any Xray client can import
 - **Clean-IP links** — every client gets alternative links for hundreds of Cloudflare edge IPs; only the dialled address changes, TLS SNI and WebSocket Host stay on your public domain; use the companion [IP Scanner](https://github.com/Parsatech0/ip-scanner) to find fresh clean IPs on your own network and paste them into the panel
 - **Traffic accounting** from the Xray gRPC Stats API
@@ -62,6 +65,7 @@ It ships in two flavours that share the same data model and UI language:
 | Best for | Full control: config.json generation, stats, systemd, Telegram bot | Zero-server deployments, censorship-resistant edge entry |
 | Protocols | VLESS, VMess, Trojan, Shadowsocks | VLESS, VMess, Trojan over WebSocket + TLS |
 | Connection modes | Configures Xray directly | Relay to origin Xray **or** edge VLESS (Worker speaks VLESS itself) |
+| Client limits | Expiry, traffic quota, IP limit, auto-disable via gRPC stats + background sweep | Expiry (days/date), traffic quota (GB, counted per client), enable/disable, quick extend, reset usage — enforced live in edge VLESS mode |
 | Subscription extras | `/sub/<token>`, `/sub/<token>/view`, per-IP links on the client page | `/sub/<token>`, `/view`, `/ips`, `/ips?format=json` |
 
 Branding: the panel emblem + **Xray Panel** header and a `Parsatech0` footer with the project logo.
@@ -79,6 +83,7 @@ Branding: the panel emblem + **Xray Panel** header and a `Parsatech0` footer wit
 **Inbounds & clients**
 - Full inbound CRUD with port, path and Reality/TLS/Shadowsocks validation
 - Client CRUD with auto-generated UUID, traffic limit (GB), expiry day, IP limit, enable/disable, reset counters
+- Workers dashboard: **per-client expiry and quota** — set N days, an exact UTC date, a GB limit (decimals allowed, up to 100 TB), quick **+1 / +7 / +30 days** renewal, enable/disable toggle and usage reset; live status badges (**فعال / غیرفعال / منقضی / اتمام حجم**) and a usage bar
 - Share links for `vless://`, `vmess://`, `trojan://`, `ss://` with inline SVG QR codes
 - Client detail page with QR, subscription URL, usage bar, clean-IP grid and actions
 
@@ -103,8 +108,11 @@ Branding: the panel emblem + **Xray Panel** header and a `Parsatech0` footer wit
 - HMAC-signed sessions, timing-safe password comparison, CSRF on every POST
 - Relay mode: forwards WebSocket upgrades to an origin Xray `host:port`
 - Edge mode: for VLESS clients, the Worker itself performs the VLESS handshake and opens raw TCP via `cloudflare:sockets` — no origin server required
+- Edge-mode client limits: rejects unknown, disabled, expired or over-quota UUIDs at handshake; counts upload + download bytes into per-client `usage:<id>` KV keys (debounced, never overwrites `state`); cuts a live connection when the quota is reached or the client expires/gets disabled
+- Expired, disabled or over-quota subscriptions answer `403` on `/sub/<token>`, `/view`, `/ips` and `/ips?format=json` (JSON carries `reason`: `disabled` / `expired` / `quota`)
 - Brand assets served from the Worker: `/logo.png`, `/favicon.png`, `/icon.svg`
-- `/health` JSON endpoint for uptime checks
+- `/health` JSON endpoint for uptime checks (includes `activeClients`)
+- Zero-terminal setup: [AI_SETUP_PROMPT.md](AI_SETUP_PROMPT.md) gives non-programmers a ready prompt to hand to an AI assistant together with their Cloudflare API token
 
 **Design & motion**
 - Dark teal glassmorphism, RTL Persian UI, self-hosted Vazirmatn font (no blocked CDN needed)
@@ -297,6 +305,8 @@ Full walkthrough: [`docs/setup-guide.md`](docs/setup-guide.md).
 
 `worker-panel.js` is a complete panel that runs on Cloudflare Workers. State lives in one KV namespace (`PANEL`), the password and cookie secret are Worker secrets.
 
+> **Prefer an AI to do it?** Open **[AI_SETUP_PROMPT.md](AI_SETUP_PROMPT.md)**, fill in your own Cloudflare API token, panel name and password, and paste the prompt into your AI assistant. It runs the same steps below and reports the login URL back to you.
+
 ### Prerequisites
 
 - A Cloudflare account (free plan is enough)
@@ -349,8 +359,9 @@ npx wrangler dev --config wrangler.panel.toml --port 8790 --ip 127.0.0.1
    | WebSocket path | `/ws` |
    | Remote `host:port` | **empty** → edge VLESS mode (VLESS only, no origin) · **set** → relay to an origin Xray server |
 
-3. Add a client (email + auto UUID). Its dashboard card shows the subscription link, `/view`, the share link and **لیست IP‌ها**.
+3. Add a client on the inbound card: **email**, optional **مدت اعتبار (روز)** (e.g. `30` for a 30-day subscription — leave empty for no expiry) and optional **حجم مجاز (GB)** (e.g. `30` or `0.5` — leave empty for unlimited). Its dashboard card shows the subscription link, `/view`, the share link, **لیست IP‌ها**, status badges and a usage bar.
 4. Import the subscription URL in v2rayNG / Nekoray / Streisand, or copy any link from the IP grid.
+5. To change limits later, open the client card → **محدودیت‌ها، تمدید و وضعیت**: set an exact UTC expiry date or N days from now, change the GB quota, use **+1 / +7 / +30 روز** quick renewal, enable/disable the client, or reset its usage counter. See [Client limits & expiry](#client-limits) for enforcement details.
 
 ### 4. Routes served by `worker-panel.js`
 
@@ -359,8 +370,13 @@ npx wrangler dev --config wrangler.panel.toml --port 8790 --ip 127.0.0.1
 | `/login` | GET, POST | Panel login (`401` + Persian message on wrong password) |
 | `/logout` | GET | Clears session cookie |
 | `/` | GET, POST | Dashboard, inbound/client creation, delete, update (CSRF-protected) |
-| `/health`, `/healthz` | GET | `{ ok, panel, inbounds, clients, time }` |
-| `/ws` (any inbound path) | WebSocket upgrade | Relay to origin Xray, or edge VLESS |
+| `/health`, `/healthz` | GET | `{ ok, panel, inbounds, clients, activeClients, time }` |
+| `/inbounds/<id>/clients` | POST | Create a client (`email`, optional `days`, optional `limitGB`) |
+| `/clients/<id>/limits` | POST | Save expiry (`days` or `expires=YYYY-MM-DD`, both empty = never) and quota (`limitGB`, empty/0 = unlimited) |
+| `/clients/<id>/extend` | POST | Quick renewal: add `days` to the current expiry (or from now if already expired) |
+| `/clients/<id>/toggle` | POST | Enable / disable the client |
+| `/clients/<id>/reset-usage` | POST | Reset the client's traffic counter to 0 |
+| `/ws` (any inbound path) | WebSocket upgrade | Relay to origin Xray, or edge VLESS (with per-client limits) |
 | `/sub/<token>` | GET | Base64 subscription: main link + one link per clean IP |
 | `/sub/<token>/view` | GET | Human-readable page: QR, links, **clean IP grid**, copy buttons |
 | `/sub/<token>/ips` | GET | Plain text `ip:port` lines |
@@ -424,11 +440,53 @@ Subscription endpoints in the Workers panel:
 | `/sub/<token>/ips` | Plain text, one `address:port` per line |
 | `/sub/<token>/ips?format=json` | `{ "host", "port": 443, "count", "source", "ips": [ { "address", "port", "label", "link" } ] }` |
 
+If the client is **expired**, **manually disabled** or has **used up its traffic quota**, all four endpoints return `403` instead of links: the view renders a Persian «اشتراک غیرفعال است» page, `/ips` returns `blocked: <reason>`, and the JSON response is `{ "ok": false, "reason": "expired" | "disabled" | "quota" }`. Extending an expired client, re-enabling a disabled one or resetting an over-quota client's usage restores access immediately — as long as the other conditions are also met.
+
 In the Python panel:
 
 - `/sub/<token>` returns the base64 main link, `/sub/<token>/view` renders the page with QR.
 - The client detail page has the **اتصال از طریق آی‌پی** grid with a ready link per clean IP.
 - `/ips` manages the list (add / delete / restore defaults) and `/ips/ping` measures TCP latency to rank IPs.
+
+---
+
+<a id="client-limits"></a>
+## Client limits & expiry (Workers panel)
+
+Every client card on the Workers dashboard has a **محدودیت‌ها، تمدید و وضعیت** section. Limits are saved in the KV `state` document and enforced by the Worker at runtime — no redeploy needed.
+
+### Set limits when adding a client
+
+The **افزودن کاربر** form on each inbound card accepts:
+
+| Field | Meaning |
+|---|---|
+| `email` | Client identifier (2–32 chars: `a-z`, `0-9`, `.`, `_`, `-`) |
+| `days` | Optional. Subscription length in days from now (1–3650), e.g. `30` for a 30-day config. Empty = no expiry |
+| `limitGB` | Optional. Traffic quota in gigabytes; decimals allowed (e.g. `30` or `0.5`). Empty = unlimited |
+
+The client card then shows status badges — **فعال** (active), **غیرفعال** (disabled), **منقضی** (expired) or **اتمام حجم** (quota used up) — plus a «N روز مانده» badge, an `used / limit` badge and a usage bar (turns red near the limit).
+
+### Change, renew or disable later
+
+Open **محدودیت‌ها، تمدید و وضعیت** on the client card:
+
+- **Expiry:** choose an exact UTC date with the date picker, or type **مدت اعتبار از الان (روز)** to recompute expiry from today (takes precedence over the date). Leave both empty to remove the expiry date. A date ending today is valid until `23:59:59.999 UTC`; after that the client is «منقضی».
+- **Traffic quota:** edit **حجم مجاز (گیگابایت)** (`0` or empty = unlimited, maximum 100 TB, up to 3 decimal places).
+- **تمدید سریع:** **+1 / +7 / +30 روز** buttons. Renewal adds days to the current expiry if it is still in the future, otherwise counts from now.
+- **غیرفعال کردن / فعال کردن:** manual toggle; disabled clients cannot connect or read links.
+- **صفر کردن مصرف:** resets the usage counter to 0 (useful after topping up a quota-exhausted client).
+
+All actions are CSRF-protected POSTs to `/clients/<id>/limits`, `/clients/<id>/extend`, `/clients/<id>/toggle` and `/clients/<id>/reset-usage`.
+
+### How enforcement works
+
+- **Handshake check (edge VLESS mode):** when a client connects, the Worker reads the VLESS UUID and rejects it if the client is unknown, disabled, expired or over quota.
+- **Live traffic accounting:** bytes uploaded and downloaded on the VLESS WebSocket are added up and flushed to the per-client KV key `usage:<clientId>` (debounced every ~15 s and on disconnect) so live usage never overwrites the shared `state` document. Usage keys are deleted with the client.
+- **Mid-connection cut-off:** quota is checked on every chunk; once the limit is crossed the connection is closed and the client is marked **اتمام حجم**. Long-lived connections are re-checked about every 15 s for expiry, manual disable and quota.
+- **Subscription block:** disabled, expired or over-quota clients get `403` on `/sub/<token>`, `/sub/<token>/view`, `/sub/<token>/ips` and `/sub/<token>/ips?format=json` (see [Subscriptions and clean-IP links](#subscriptions-and-clean-ip-links)).
+- **Relay mode caveat:** with a non-empty `remote` (`host:port`), the Worker only forwards the encrypted WebSocket to your origin Xray server and cannot read the VLESS UUID. Per-client limits are then the origin's job — enforce them on that server, or use edge mode (empty `remote`) to have the Worker enforce them itself.
+- **Python panel:** the FastAPI panel already supports expiry, traffic quota, IP limit and auto-disable via the Xray gRPC stats API and background monitor loop.
 
 ---
 
@@ -572,6 +630,14 @@ curl -s https://<name>.<subdomain>.workers.dev/sub/<token> | base64 -d | head
 # 4. Clean-IP list
 curl -s https://<name>.<subdomain>.workers.dev/sub/<token>/ips | head
 curl -s "https://<name>.<subdomain>.workers.dev/sub/<token>/ips?format=json"
+
+# 5. Client limits (Workers panel)
+#    Create a client with days=30 and limitGB=1 in the dashboard, then check:
+curl -s "https://<name>.<subdomain>.workers.dev/health"                 # activeClients
+curl -s "https://<name>.<subdomain>.workers.dev/sub/<token>/ips?format=json"  # source / count
+#    Expire or disable that client (or let its quota run out) → subscription returns 403:
+curl -s -o /dev/null -w "%{http_code}\n" https://<name>.<subdomain>.workers.dev/sub/<token>
+curl -s "https://<name>.<subdomain>.workers.dev/sub/<token>/ips?format=json"  # {"ok":false,"reason":"expired|disabled|quota"}
 ```
 
 Notes for client-side verification:
@@ -606,7 +672,7 @@ xray-panel/
 │                                 # subscription, monitor, backup, helpers
 ├── templates/                    # Jinja2 templates (RTL dark theme)
 ├── static/                       # CSS (style + polish), JS, Vazirmatn fonts, logo
-├── worker-panel.js               # Workers-native panel + edge VLESS / relay (single module)
+├── worker-panel.js               # Workers-native panel + edge VLESS/relay, clean-IP import and per-client expiry/quota (single module)
 ├── worker.js                     # Lightweight Cloudflare Worker WebSocket relay
 ├── wrangler.toml                 # relay deployment config (REMOTE / ROUTES / ORIGIN_HOST)
 ├── wrangler.panel.toml           # local dev config for worker-panel.js
@@ -625,6 +691,7 @@ xray-panel/
 ├── tests_*.py                    # 7 test suites
 ├── README.md                     # this file (English)
 ├── README.fa.md                  # Persian documentation
+├── AI_SETUP_PROMPT.md            # copy-paste prompt for AI assistants to deploy the Workers panel
 ├── .env.example                  # environment template
 ├── requirements.txt
 └── run.py                        # uvicorn entry point
@@ -639,6 +706,7 @@ xray-panel/
 - **CSRF**: every state-changing POST requires a per-session token (`HMAC(secret, "csrf:"+session)` on Workers).
 - **Data access**: SQLAlchemy ORM parameterized queries; Jinja2 auto-escaping on; HTML escaping (`esc`) in the Workers UI.
 - **Secrets stay out of git**: `.env`, `.env.*` (except `.env.example`), `.env.cloudflare`, `.dev.vars`, `.wrangler/`, databases, TLS keys and `wrangler.debug.toml` are gitignored.
+- **AI-assisted setup**: [AI_SETUP_PROMPT.md](AI_SETUP_PROMPT.md) asks the assistant to keep the Cloudflare API token out of logs, chat output and git, to store it only in the gitignored `.env.cloudflare`, and to use a scoped token (Workers Scripts Edit, Workers KV Edit, Account Settings Read). Use a dedicated token and revoke/rotate it after setup if you want.
 - **Least exposure**: the Python panel binds `127.0.0.1` by default and should sit behind nginx/HTTPS.
 - **Choose strong passwords.** The `123456` value in `wrangler.panel.toml` is a local-development default only. For production pass a strong `--password` to `deploy_panel.py` and never reuse the dev secret.
 - **Subscription tokens are credentials**: anyone with `/sub/<token>` can read that client's links. Rotate tokens by generating a new client if a link leaks.
@@ -658,6 +726,9 @@ xray-panel/
 | Clean-IP link fails but main link works | Keep `sni` and `host` on the public domain — only change the dialled address. Make sure the chosen IP answers on port 443. |
 | Reality / Trojan-TCP / Shadowsocks unreachable behind Cloudflare | Expected: the orange cloud only carries HTTP/WebSocket. Use WS+TLS behind Cloudflare, or grey-cloud (DNS-only) those inbounds. See `docs/cloudflare-inbounds.md`. |
 | Subscription link imports nothing | Check `/sub/<token>` returns base64 and contains `vless://` (or `vmess://`) lines. `/sub/<token>/view` shows the decoded links. |
+| Subscription returns `403` / «اشتراک غیرفعال است» | The client is disabled, expired or over quota. In the dashboard open **محدودیت‌ها، تمدید و وضعیت**: enable it, extend it (**+1/+7/+30 روز** or a future date), or raise the GB quota / **صفر کردن مصرف** (the last one only if its quota was exhausted). |
+| Usage stays at `0 B` after browsing | Per-client usage is counted only in **edge mode** (inbound `remote` empty, VLESS). Relay-mode inbounds forward encrypted WebSocket frames to your origin Xray, so count/enforce traffic there. Usage is flushed about every 15 s and on disconnect. |
+| `limitGB` or `days` rejected | Days must be an integer 1–3650; GB must be a positive number (up to 3 decimals, max 100 TB). Use `0` or leave the field empty for unlimited, and leave both expiry fields empty for no expiry. |
 | `pip install` unreachable on a filtered network | Try a mirror: `pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple`. |
 | Automated deploy fails at SSH | Check GitHub Secrets names, `SSH_PORT`, firewall on 22, and the sudoers rule for `systemctl restart xray-panel.service`. |
 | Panel shows a Cloudflare `Just a moment…` / 403 | The request looks automated. Use a normal browser user-agent or open the page in a browser. |
@@ -667,6 +738,7 @@ xray-panel/
 ## Documentation index
 
 - [`docs/setup-guide.md`](docs/setup-guide.md) — non-programmer VPS walkthrough: SSH key, installer, Cloudflare DNS, HTTPS, GitHub Secrets, first deploy
+- [`AI_SETUP_PROMPT.md`](AI_SETUP_PROMPT.md) — ready-made English & Persian prompts to hand to an AI assistant (with your Cloudflare API token) for one-shot Workers panel deployment
 - [`docs/cloudflare-worker.md`](docs/cloudflare-worker.md) — Persian step-by-step for the WebSocket relay (`worker.js`)
 - [`docs/cloudflare-inbounds.md`](docs/cloudflare-inbounds.md) — which inbound types work behind the orange cloud
 - [`deploy/nginx/README.md`](deploy/nginx/README.md) — nginx vhost, Let's Encrypt / Cloudflare Origin certificate, firewall
