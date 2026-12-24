@@ -22,12 +22,22 @@
             می‌شود که مقدار <code dir="ltr">sni</code> و <code dir="ltr">host</code>
             آن همچنان دامنهٔ عمومی است.
         </p>
+        <p class="muted">
+            برای پیدا کردن آی‌پی‌های تمیز تازه از شبکهٔ خودتان، ابزار همراه
+            <a href="https://github.com/Parsatech0/ip-scanner" target="_blank" rel="noopener"><b>IP Scanner</b></a>
+            (ویندوز، لینوکس، مک و اندروید) را دانلود کنید و خروجی <code dir="ltr">TXT</code> آن را
+            (هر خط یک <code dir="ltr">ip:port</code>) به فهرست زیر اضافه کنید.
+        </p>
         <div class="ip-stats">
             <span class="ip-stat"><strong>{{ entries|length }}</strong> آی‌پی فعال</span>
             <span class="ip-stat"><strong>{{ max_entries }}</strong> سقف مجاز</span>
         </div>
     </div>
     <div class="ip-hero-actions">
+        <a class="btn btn-sm btn-primary" href="https://github.com/Parsatech0/ip-scanner/releases/latest"
+           target="_blank" rel="noopener">دانلود IP Scanner</a>
+        <a class="btn btn-sm btn-secondary" href="https://github.com/Parsatech0/ip-scanner"
+           target="_blank" rel="noopener">مخزن IP Scanner</a>
         <button type="button" class="btn btn-sm btn-secondary" id="ping-all" data-ping-url="ping">
             بررسی پینگ
         </button>

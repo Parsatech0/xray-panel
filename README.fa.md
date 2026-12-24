@@ -18,6 +18,10 @@
 
 ---
 
+> **آی‌پی تمیزی می‌خواهید که روی شبکهٔ خودتان کار کند؟** ابزار همراه **[IP Scanner](https://github.com/Parsatech0/ip-scanner/releases/latest)** را دانلود کنید — متن‌باز برای ویندوز · لینوکس · مک · اندروید — از همان اتصال خودتان اسکن بگیرید و نتیجه را داخل پنل بچسبانید. بخش [پیدا کردن آی‌پی تمیز با IP Scanner](#ip-scanner).
+
+---
+
 ## فهرست مطالب
 
 1. [این پروژه چیست](#این-پروژه-چیست)
@@ -28,12 +32,13 @@
 6. [راه‌اندازی سریع B — پنل روی Cloudflare Workers (بدون سرور)](#راه‌اندازی-سریع-b--پنل-روی-cloudflare-workers-بدون-سرور)
 7. [راه‌اندازی سریع C — پروکسی لبه جلوی تونل](#راه‌اندازی-سریع-c--پروکسی-لبه-جلوی-تونل)
 8. [اشتراک‌ها و لینک‌های آی‌پی تمیز](#اشتراک‌ها-و-لینک‌های-آی‌پی-تمیز)
-9. [اتصال با کلاینت واقعی Xray](#اتصال-با-کلاینت-واقعی-xray)
-10. [آزمون و راستی‌آزمایی](#آزمون-و-راستی‌آزمایی)
-11. [ساختار پروژه](#ساختار-پروژه)
-12. [نکات امنیتی](#نکات-امنیتی)
-13. [عیب‌یابی](#عیب‌یابی)
-14. [فهرست مستندات](#فهرست-مستندات)
+9. [پیدا کردن آی‌پی تمیز با IP Scanner](#ip-scanner)
+10. [اتصال با کلاینت واقعی Xray](#اتصال-با-کلاینت-واقعی-xray)
+11. [آزمون و راستی‌آزمایی](#آزمون-و-راستی‌آزمایی)
+12. [ساختار پروژه](#ساختار-پروژه)
+13. [نکات امنیتی](#نکات-امنیتی)
+14. [عیب‌یابی](#عیب‌یابی)
+15. [فهرست مستندات](#فهرست-مستندات)
 
 ---
 
@@ -44,7 +49,7 @@
 - **اینباندها** (VLESS، VMess، Trojan، Shadowsocks · TCP/WebSocket/gRPC · none/TLS/Reality)
 - **کاربران (کلاینت‌ها)** با UUID، سهمیهٔ ترافیک، تاریخ انقضا، محدودیت IP و غیرفعال‌سازی خودکار
 - **اشتراک‌ها** (`/sub/<token>`) که v2rayNG، Nekoray، Streisand و هر کلاینت Xray می‌توانند import کنند
-- **لینک‌های آی‌پی تمیز** — هر کاربر لینک‌های جایگزین برای صدها آی‌پی لبهٔ Cloudflare می‌گیرد؛ فقط آدرسِ اتصال عوض می‌شود و TLS SNI و WebSocket Host روی دامنهٔ عمومی می‌ماند
+- **لینک‌های آی‌پی تمیز** — هر کاربر لینک‌های جایگزین برای صدها آی‌پی لبهٔ Cloudflare می‌گیرد؛ فقط آدرسِ اتصال عوض می‌شود و TLS SNI و WebSocket Host روی دامنهٔ عمومی می‌ماند؛ با ابزار همراه [IP Scanner](https://github.com/Parsatech0/ip-scanner) آی‌پی‌های تمیز تازه را از شبکهٔ خودتان پیدا کنید و در پنل بچسبانید
 - **حسابداری ترافیک** از Xray gRPC Stats API
 - **کنترل سرویس Xray با یک کلیک** (شروع / ری‌استارت / توقف از طریق systemd)
 - **نسخهٔ دوقلوی Cloudflare Workers** (`worker-panel.js`) که کاملاً روی لبهٔ Cloudflare اجرا می‌شود، به VPS نیاز ندارد و یا به سرور Xray رله می‌کند یا خودش پروتکل VLESS را مدیریت می‌کند
@@ -84,11 +89,13 @@
 - پشتیبان‌گیری / بازیابی با JSON (اینباندها + کاربران، بدون رمز مدیر)
 - ربات تلگرام اختیاری (`/status`، `/traffic`، `/expired`، `/help`) با ثبت مالک چت
 
-**آی‌پی‌های تمیز**
-- فهرست قابل مدیریت (IPv4 و IPv6، اعتبارسنجی با `ipaddress`) — **۴۲۳** آی‌پی پیش‌فرض در پنل ورکر و **۴۳۲** آی‌پی پیش‌فرض در پنل پایتونی (سقف ۵۱۲)
+**آی‌پی‌های تمیز و IP Scanner**
+- فهرست قابل مدیریت (IPv4 و IPv6، اعتبارسنجی‌شده) — **۴۲۳** آی‌پی پیش‌فرض در پنل ورکر و **۴۳۲** آی‌پی پیش‌فرض در پنل پایتونی (سقف 512)
+- یکپارچگی با **[IP Scanner](https://github.com/Parsatech0/ip-scanner)**: لینک/دکمهٔ دانلود مستقیم در پنل و مستندات؛ چسباندن خروجی `TXT` در داشبورد ورکر برای جایگزینی فهرست آی‌پی تمیز (ذخیره در KV، تا ۵۱۲ مورد، با پورت اختصاصی هر آی‌پی)
+- قابل ویرایش در زمان اجرا: داشبورد ورکر → کارت **آی‌پی‌های تمیز** (ذخیره / بازگشت به پیش‌فرض، محافظت‌شده با CSRF)؛ پنل پایتونی → صفحهٔ `/ips`
 - گرید «اتصال از طریق آی‌پی» برای هر کاربر؛ کپی لینک آمادهٔ هر IP بدون ترک صفحه
-- `GET /ips/ping` برای اندازه‌گیری تأخیر TCP و رتبه‌بندی آی‌پی‌ها
-- پنل ورکر: `/sub/<token>/ips` (خطوط سادهٔ `ip:443`)، `/sub/<token>/ips?format=json` و گرید قابل مشاهده در `/sub/<token>/view`
+- `GET /ips/ping` برای اندازه‌گیری تأخیر TCP و رتبه‌بندی آی‌پی‌ها (پنل پایتونی)
+- پنل ورکر: `/sub/<token>/ips` (خطوط سادهٔ `ip:port`)، `/sub/<token>/ips?format=json` (شامل `source` و `port` هر آی‌پی) و گرید قابل مشاهده در `/sub/<token>/view`
 - در همهٔ لینک‌ها `sni` و `host` روی دامنهٔ عمومی می‌ماند تا ورکر همان اینباند را مسیریابی کند
 
 **پنل بومی Workers (`worker-panel.js`)**
@@ -356,8 +363,10 @@ npx wrangler dev --config wrangler.panel.toml --port 8790 --ip 127.0.0.1
 | `/ws` (مسیر هر اینباند) | WebSocket Upgrade | رله به Xray مبدأ یا VLESS لبه |
 | `/sub/<token>` | GET | اشتراک base64: لینک اصلی + یک لینک برای هر آی‌پی تمیز |
 | `/sub/<token>/view` | GET | صفحهٔ خوانا: QR، لینک‌ها، **گرید آی‌پی تمیز** و دکمه‌های کپی |
-| `/sub/<token>/ips` | GET | متن ساده، هر خط یک `ip:443` |
-| `/sub/<token>/ips?format=json` | GET | JSON به شکل `{ host, port, count, ips: [{ address, port, label, link }] }` |
+| `/sub/<token>/ips` | GET | متن ساده، هر خط یک `ip:port` |
+| `/sub/<token>/ips?format=json` | GET | JSON به شکل `{ host, port, count, source, ips: [{ address, port, label, link }] }` |
+| `/ips/import` | POST | فرم داشبورد: چسباندن خروجی IP Scanner (هر خط یک `ip:port` یا `ip`) → ذخیره در KV |
+| `/ips/reset` | POST | فرم داشبورد: پاک کردن فهرست سفارشی و بازگشت به `DEFAULT_IPS` |
 | `/logo.png`، `/favicon.png`، `/icon.svg` | GET | دارایی‌های برند (PNG/base64 و SVG درون‌خطی) |
 
 ### ۵. ویرایش فهرست آی‌پی تمیز
@@ -372,7 +381,10 @@ const DEFAULT_IPS = [
 ];
 ```
 
-آرایه را ویرایش کنید و دوباره `deploy_panel.py` را اجرا کنید (همان KV و Secretهای `.env.cloudflare` استفاده می‌شوند). نیازی به تغییر وضعیت KV نیست.
+دو راه برای تغییر فهرست دارید:
+
+- **از داشبورد (پیشنهادی، بدون دیپلوی مجدد):** با [IP Scanner](#ip-scanner) اسکن بگیرید، خروجی `TXT` را کپی کنید و در کارت **آی‌پی‌های تمیز** بچسبانید → **ذخیرهٔ لیست آی‌پی**. ورودی‌ها اعتبارسنجی می‌شوند (IPv4/IPv6، پورت اختیاری، حداکثر ۵۱۲ مورد)، در `state.cleanIps` داخل سند KV ذخیره می‌شوند و بلافاصله در همهٔ مسیرهای `/sub/<token>*` و کارت کاربران استفاده می‌شوند. دکمهٔ **بازگشت به لیست پیش‌فرض** فهرست سفارشی را پاک و `DEFAULT_IPS` را فعال می‌کند.
+- **در کد:** آرایهٔ `DEFAULT_IPS` را ویرایش کنید و دوباره `deploy_panel.py` را اجرا کنید (همان KV و Secretهای `.env.cloudflare` استفاده می‌شوند). اگر فهرست سفارشی در KV موجود باشد، همچنان اولویت دارد.
 
 ---
 
@@ -410,13 +422,71 @@ vless://<uuid>@<address>:443?encryption=none&type=ws&path=%2Fws&security=tls&sni
 | `/sub/<token>` | base64 همهٔ لینک‌ها، هر خط یکی (اصلی + همهٔ آی‌پی‌های تمیز) — قابل import در کلاینت‌ها |
 | `/sub/<token>/view` | صفحهٔ HTML با QR، دکمه‌های کپی و گرید **«آی‌پی‌های تمیز»** |
 | `/sub/<token>/ips` | متن ساده، هر خط یک `address:443` |
-| `/sub/<token>/ips?format=json` | `{ "host", "port": 443, "count", "ips": [ { "address", "port", "label", "link" } ] }` |
+| `/sub/<token>/ips?format=json` | `{ "host", "port": 443, "count", "source", "ips": [ { "address", "port", "label", "link" } ] }` |
 
 در پنل پایتونی:
 
 - مسیر `/sub/<token>` لینک اصلی را به‌صورت base64 برمی‌گرداند و `/sub/<token>/view` صفحهٔ همراه با QR را نمایش می‌دهد.
 - صفحهٔ جزئیات کاربر گرید **اتصال از طریق آی‌پی** با لینک آماده برای هر آی‌پی تمیز دارد.
 - مسیر `/ips` فهرست را مدیریت می‌کند (افزودن / حذف / بازگردانی پیش‌فرض) و `/ips/ping` تأخیر TCP را برای رتبه‌بندی اندازه می‌گیرد.
+
+---
+
+<a id="ip-scanner"></a>
+## پیدا کردن آی‌پی تمیز با IP Scanner
+
+[**IP Scanner**](https://github.com/Parsatech0/ip-scanner) ابزار همراه همین پروژه است: یک اسکنر متن‌باز (لایسنس MIT) نوشته‌شده با Rust برای **ویندوز، لینوکس، مک و اندروید** که آی‌پی‌های تمیز / سفید را **از روی شبکهٔ خودتان** پیدا می‌کند. به‌جای اعتماد به یک فهرست ثابت، آدرس‌هایی را پیدا کنید که همین حالا از ISP شما جواب می‌دهند و نتیجه را به پنل بدهید.
+
+[![IP Scanner release](https://img.shields.io/badge/Download-IP%20Scanner%20v1.1.0-5f76e8?logo=github)](https://github.com/Parsatech0/ip-scanner/releases/latest)
+[![IP Scanner repo](https://img.shields.io/badge/GitHub-Parsatech0%2Fip--scanner-181717?logo=github)](https://github.com/Parsatech0/ip-scanner)
+
+### ۱. دانلود IP Scanner
+
+| پلتفرم | دانلود | توضیح |
+|---|---|---|
+| **نصب‌کنندهٔ ویندوز (پیشنهادی)** | [`IPScanner-1.1.0-installer-windows-x64.exe`](https://github.com/Parsatech0/ip-scanner/releases/download/v1.1.0/IPScanner-1.1.0-installer-windows-x64.exe) | اپ دسکتاپ را با میان‌بر Start Menu / Desktop و امکان حذف نصب می‌کند (بدون دسترسی ادمین) |
+| ویندوز پرتابل | [`IPScanner-1.1.0-portable-windows-x64.zip`](https://github.com/Parsatech0/ip-scanner/releases/download/v1.1.0/IPScanner-1.1.0-portable-windows-x64.zip) | GUI + CLI + فایل‌های رنج Cloudflare در یک پوشه |
+| ویندوز CLI | [`IPScanner-1.1.0-cli-windows-x64.exe`](https://github.com/Parsatech0/ip-scanner/releases/download/v1.1.0/IPScanner-1.1.0-cli-windows-x64.exe) | اسکنر خط فرمان، مناسب اسکریپت و اتوماسیون |
+| لینوکس GUI / CLI | [Releases](https://github.com/Parsatech0/ip-scanner/releases/latest) | GUI با فرمت `.tar.gz` و CLI تک‌فایلی (`linux-x64`، `linux-arm64`، `linux-armv7`) |
+| مک GUI / CLI | [Releases](https://github.com/Parsatech0/ip-scanner/releases/latest) | نسخه‌های Apple Silicon و Intel |
+| اندروید | [`IPScanner-1.1.0-android-universal.apk`](https://github.com/Parsatech0/ip-scanner/releases/download/v1.1.0/IPScanner-1.1.0-android-universal.apk) | اسکن از همان گوشی‌ای که به اینترنت وصل می‌شود |
+
+فهرست کامل فایل‌ها، چک‌سام‌ها و راهنمای CLI: **[Parsatech0/ip-scanner](https://github.com/Parsatech0/ip-scanner)** · [README فارسی](https://github.com/Parsatech0/ip-scanner/blob/main/README.fa.md).
+
+> فایل‌ها امضای دیجیتال کد ندارند. در ویندوز اگر SmartScreen پیام داد **More info → Run anyway** را بزنید؛ در مک روی اپ راست‌کلیک کرده و **Open** را انتخاب کنید.
+
+### ۲. از همان شبکه‌ای که با VPN وصل می‌شوید اسکن بگیرید
+
+«تمیز» نسبی است و به ISP، منطقه و موج فعلی فیلترینگ بستگی دارد — اسکن را روی همان دستگاه/شبکه‌ای اجرا کنید که می‌خواهید با آن وصل شوید.
+
+- **اپ دسکتاپ (ویندوز / لینوکس / مک):** پریست **Cloudflare** را نگه دارید، حالت **HTTP** را انتخاب کنید (روی شبکه‌های خیلی فیلترشده یا اینترنت ملی از **TLS** یا **TCP** استفاده کنید) و **Start scan** را بزنید. آی‌پی‌های سالم از سریع‌ترین نمایش داده می‌شوند؛ از **Save TXT** یا **Copy all** استفاده کنید.
+- **CLI:**
+
+```bash
+# ویندوز (از داخل پوشهٔ استخراج‌شدهٔ پرتابل)
+.\IPScanner-1.1.0-cli-windows-x64.exe --file ranges/cloudflare-v4.txt --random --limit 1000 --output clean-ips.txt
+
+# لینوکس / مک
+chmod +x IPScanner-1.1.0-cli-linux-x64
+./IPScanner-1.1.0-cli-linux-x64 --file ranges/cloudflare-v4.txt --random --limit 1000 --output clean-ips.txt
+```
+
+فایل خروجی در هر خط یک `ip:port` دارد، از سریع‌ترین به کندترین — دقیقاً همان فرمتی که پنل می‌خواهد.
+
+### ۳. نتیجه را به پنل بدهید
+
+**پنل ورکر (`worker-panel.js`):**
+
+1. داشبورد را باز کنید → کارت **آی‌پی‌های تمیز** (دکمه‌های مستقیم **دانلود IP Scanner** و **مخزن IP Scanner** همین‌جا هست).
+2. خروجی `TXT` اسکنر را در کادر بچسبانید و **ذخیرهٔ لیست آی‌پی** را بزنید. تا ۵۱۲ آی‌پی اعتبارسنجی و در KV (`state.cleanIps`) ذخیره می‌شود.
+3. از این پس همهٔ مسیرهای `/sub/<token>`، `/sub/<token>/view`، `/sub/<token>/ips` (در `?format=json` مقدار `"source": "custom"` برمی‌گردد) و کارت کاربران از آی‌پی‌های اسکن‌شده استفاده می‌کنند و پورت هر آی‌پی هم رعایت می‌شود.
+4. هر زمان خواستید با **بازگشت به لیست پیش‌فرض** همان ۴۲۳ آدرس پیش‌فرض Cloudflare را برگردانید.
+
+**پنل پایتونی (`app/`):** وارد صفحهٔ **آی‌پی‌های تمیز** (`/ips`) شوید، آی‌پی‌های اسکنر را اضافه کنید (`ip`، `ip:port`، IPv4/IPv6 و برچسب اختیاری پشتیبانی می‌شود) و با `/ips/ping` آن‌ها را بر اساس تأخیر TCP از سرور رتبه‌بندی کنید.
+
+**هر کلاینت Xray به‌صورت دستی:** فقط `settings.address` را با آی‌پی اسکن‌شده عوض کنید و `sni` / `host` را روی دامنهٔ عمومی پنل نگه دارید (پیکربندی VLESS تخت پایین‌تر را ببینید).
+
+> پنل خودش آی‌پی‌ها را تست نمی‌کند — IP Scanner از سمت کلاینت آزمایش می‌کند، که در شرایط فیلترینگ و اینترنت ملی همان چیزی است که اهمیت دارد.
 
 ---
 
@@ -602,6 +672,7 @@ xray-panel/
 - [`docs/cloudflare-worker.md`](docs/cloudflare-worker.md) — راهنمای فارسی گام‌به‌گام رلهٔ WebSocket (`worker.js`)
 - [`docs/cloudflare-inbounds.md`](docs/cloudflare-inbounds.md) — کدام نوع اینباند پشت ابر نارنجی کار می‌کند
 - [`deploy/nginx/README.md`](deploy/nginx/README.md) — vhost برای nginx، گواهی Let's Encrypt / Cloudflare Origin و فایروال
+- [`Parsatech0/ip-scanner`](https://github.com/Parsatech0/ip-scanner) — اسکنر همراه آی‌پی تمیز (ویندوز / لینوکس / مک / اندروید) با مستندات انگلیسی و فارسی
 - [`README.md`](README.md) — نسخهٔ انگلیسی همین مستند
 
 ---

@@ -12,6 +12,8 @@ import { connect } from "cloudflare:sockets";
  *   * inbounds: VLESS / VMess / Trojan over WebSocket + TLS
  *   * clients: email + UUID (auto generated) + subscription token
  *   * share links that keep the public host as SNI/Host, plus per-IP variants
+ *   * clean-IP list editable from the dashboard (paste IP Scanner output) or DEFAULT_IPS
+ *   * one-click link to IP Scanner (github.com/Parsatech0/ip-scanner) to find clean IPs
  *   * /sub/<token> subscription (base64, importable by v2rayNG/Nekoray/…)
  *   * WebSocket relay to each inbound's `remote` (the same job as worker.js)
  *   * /health for uptime checks
@@ -21,6 +23,10 @@ import { connect } from "cloudflare:sockets";
  *   PANEL_PASSWORD  plain-text password (secret_text)
  *   PANEL_SECRET    random signing secret (secret_text)
  */
+
+const IP_SCANNER_URL = "https://github.com/Parsatech0/ip-scanner";
+const IP_SCANNER_DOWNLOAD_URL = "https://github.com/Parsatech0/ip-scanner/releases/latest";
+const MAX_CLEAN_IPS = 512;
 
 const DEFAULT_IPS = [
   ["162.159.230.52", "کلادفلر ۱"],
@@ -556,6 +562,14 @@ export default {
         await saveState(env, state);
         return redirect("/?msg=deleted");
       }
+      if (url.pathname === "/ips/import") {
+        return importCleanIps(env, state, form, csrf, url);
+      }
+      if (url.pathname === "/ips/reset") {
+        state.cleanIps = [];
+        await saveState(env, state);
+        return redirect("/?msg=ipsreset");
+      }
       return json({ ok: false, error: "not found" }, 404);
     }
 
@@ -572,12 +586,27 @@ export default {
 async function loadState(env) {
   if (!env.PANEL) throw new Error("PANEL KV binding is missing");
   const raw = await env.PANEL.get("state");
-  if (!raw) return { inbounds: [] };
+  if (!raw) return { inbounds: [], cleanIps: [] };
   try {
     const parsed = JSON.parse(raw);
-    return { inbounds: Array.isArray(parsed.inbounds) ? parsed.inbounds : [] };
+    return {
+      inbounds: Array.isArray(parsed.inbounds) ? parsed.inbounds : [],
+      cleanIps: Array.isArray(parsed.cleanIps)
+        ? parsed.cleanIps
+            .filter((item) => item && isIpLiteral(item.address))
+            .slice(0, MAX_CLEAN_IPS)
+            .map((item) => ({
+              address: String(item.address),
+              port:
+                Number.isInteger(item.port) && item.port >= 1 && item.port <= 65535
+                  ? item.port
+                  : PUBLIC_PORT,
+              label: String(item.label || "").slice(0, 40),
+            }))
+        : [],
+    };
   } catch {
-    return { inbounds: [] };
+    return { inbounds: [], cleanIps: [] };
   }
 }
 
@@ -678,6 +707,106 @@ async function login(request, env) {
 }
 
 /* -------------------------------------------------------------- mutations */
+
+function isIpLiteral(value) {
+  const v = String(value || "").trim();
+  if (!v || /\s/.test(v)) return false;
+  if (/^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(v)) {
+    return true;
+  }
+  if (!v.includes(":")) return false;
+  try {
+    new URL(`http://[${v}]/`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseCleanIps(text) {
+  const entries = [];
+  const seen = new Set();
+  let skipped = 0;
+  const lines = String(text || "").split(/\r?\n/);
+  outer: for (const rawLine of lines) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    let label = "";
+    const bar = line.indexOf("|");
+    if (bar >= 0) {
+      label = line.slice(bar + 1).trim().slice(0, 40);
+      line = line.slice(0, bar).trim();
+    }
+    const hash = line.indexOf("#");
+    if (hash >= 0) line = line.slice(0, hash).trim();
+    for (const token of line.split(/[\s,]+/).filter(Boolean)) {
+      let address = token;
+      let port = PUBLIC_PORT;
+      if (token.startsWith("[")) {
+        const m = token.match(/^\[([^\]]+)\](?::(\d+))?$/);
+        if (!m) {
+          skipped += 1;
+          continue;
+        }
+        address = m[1];
+        port = m[2] ? Number(m[2]) : PUBLIC_PORT;
+      } else if (token.split(":").length === 2) {
+        const [hostPart, portPart] = token.split(":");
+        address = hostPart;
+        port = Number(portPart);
+      }
+      if (
+        !isIpLiteral(address) ||
+        !Number.isInteger(port) ||
+        port < 1 ||
+        port > 65535
+      ) {
+        skipped += 1;
+        continue;
+      }
+      const key = `${address.toLowerCase()}:${port}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({ address, port, label });
+      if (entries.length >= MAX_CLEAN_IPS) break outer;
+    }
+  }
+  return { entries, skipped };
+}
+
+async function importCleanIps(env, state, form, csrf, url) {
+  const { entries, skipped } = parseCleanIps(form.get("ips") || "");
+  if (!entries.length) {
+    return html(
+      renderDashboard(
+        state,
+        csrf,
+        url,
+        "هیچ آی‌پی معتبری پیدا نشد. هر خط باید به شکل ip:port یا ip باشد (IPv4 یا IPv6).",
+      ),
+      400,
+    );
+  }
+  state.cleanIps = entries;
+  await saveState(env, state);
+  return redirect(`/?msg=ips${skipped ? `&skip=${skipped}` : ""}`);
+}
+
+function activeIps(state) {
+  const custom = state && Array.isArray(state.cleanIps) ? state.cleanIps : [];
+  if (custom.length) {
+    return custom.map((item) => ({
+      address: item.address,
+      port: item.port || PUBLIC_PORT,
+      label: item.label || "IP Scanner",
+    }));
+  }
+  return DEFAULT_IPS.map(([address, label]) => ({
+    address,
+    port: PUBLIC_PORT,
+    label,
+  }));
+}
 
 function validateInbound(form) {
   const remark = (form.get("remark") || "").trim().slice(0, 60) || "inbound";
@@ -815,12 +944,13 @@ function buildLink(inbound, client, host, address = host, port = PUBLIC_PORT) {
   );
 }
 
-function linksFor(inbound, client, host) {
+function linksFor(inbound, client, host, state) {
   const main = buildLink(inbound, client, host);
-  const ips = DEFAULT_IPS.map(([address, label]) => ({
-    address,
-    label,
-    link: buildLink(inbound, client, host, address),
+  const ips = activeIps(state).map((item) => ({
+    address: item.address,
+    port: item.port,
+    label: item.label,
+    link: buildLink(inbound, client, host, item.address, item.port),
   }));
   return { main, ips };
 }
@@ -830,7 +960,7 @@ async function subscription(state, request, token, view) {
   if (!found) return html(renderNotFound(), 404);
   const host = publicHost(request);
   const { inbound, client } = found;
-  const { main, ips } = linksFor(inbound, client, host);
+  const { main, ips } = linksFor(inbound, client, host, state);
 
   if (view === "ips") {
     if (new URL(request.url).searchParams.get("format") === "json") {
@@ -838,15 +968,16 @@ async function subscription(state, request, token, view) {
         host,
         port: PUBLIC_PORT,
         count: ips.length,
+        source: state.cleanIps && state.cleanIps.length ? "custom" : "default",
         ips: ips.map((item) => ({
           address: item.address,
-          port: PUBLIC_PORT,
+          port: item.port,
           label: item.label,
           link: item.link,
         })),
       });
     }
-    const body = ips.map((item) => `${item.address}:${PUBLIC_PORT}`).join("\n") + "\n";
+    const body = ips.map((item) => `${item.address}:${item.port}`).join("\n") + "\n";
     return new Response(body, {
       headers: {
         "content-type": "text/plain; charset=utf-8",
@@ -1280,12 +1411,13 @@ background:linear-gradient(90deg,transparent,#2dd4bf,transparent);transform:scal
 form{margin:0}
 .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px;align-items:end}
 label{display:block;font-size:11.5px;color:var(--mut);margin-bottom:5px}
-input,select{width:100%;padding:9px 12px;border-radius:11px;border:1px solid var(--line);
+input,select,textarea{width:100%;padding:9px 12px;border-radius:11px;border:1px solid var(--line);
 background:rgba(4,12,16,.82);color:var(--txt);font:inherit;font-size:13px;outline:none;
 transition:border-color .25s,box-shadow .25s,background .25s}
-input::placeholder{color:#54706e}
-input:hover,select:hover{border-color:rgba(153,246,228,.28)}
-input:focus,select:focus{border-color:var(--line2);background:rgba(6,16,21,.95);
+textarea{min-height:96px;resize:vertical;line-height:1.7}
+input::placeholder,textarea::placeholder{color:#54706e}
+input:hover,select:hover,textarea:hover{border-color:rgba(153,246,228,.28)}
+input:focus,select:focus,textarea:focus{border-color:var(--line2);background:rgba(6,16,21,.95);
 box-shadow:0 0 0 3px rgba(45,212,191,.13),0 0 18px rgba(45,212,191,.12)}
 /* buttons -------------------------------------------------------------- */
 .btn{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:6px;
@@ -1492,14 +1624,17 @@ function renderLogin(error) {
 function renderDashboard(state, csrf, url, error = "") {
   const host = url.hostname;
   const msg = url.searchParams.get("msg");
+  const skipped = Number(url.searchParams.get("skip") || 0) || 0;
   const flash =
     msg === "inbound" ? "اینباند ساخته شد." :
     msg === "client" ? "کاربر ساخته شد." :
     msg === "updated" ? "اینباند به‌روزرسانی شد." :
-    msg === "deleted" ? "حذف شد." : "";
+    msg === "deleted" ? "حذف شد." :
+    msg === "ips" ? `فهرست آی‌پی تمیز ذخیره شد (${state.cleanIps.length} آی‌پی).${skipped ? ` ${skipped} مورد نامعتبر نادیده گرفته شد.` : ""}` :
+    msg === "ipsreset" ? "فهرست به آی‌پی‌های پیش‌فرض برگشت." : "";
 
   const inboundCards = state.inbounds.length
-    ? state.inbounds.map((inbound) => inboundCard(inbound, csrf, host)).join("")
+    ? state.inbounds.map((inbound) => inboundCard(inbound, csrf, host, state)).join("")
     : `<div class="card reveal" style="text-align:center;padding:34px 20px">
          <h3 style="font-size:15px">هنوز اینباندی نساخته‌اید</h3>
          <p class="muted" style="margin:0">فرم بالا را پر کنید تا اولین مسیر WS و لینک‌های اشتراک ساخته شود.</p>
@@ -1543,6 +1678,7 @@ function renderDashboard(state, csrf, url, error = "") {
       </form>
     </div>
     ${inboundCards}
+    ${cleanIpsCard(state, csrf)}
     <div class="card reveal">
       <h3>اشتراک چگونه کار می‌کند؟</h3>
       <p class="muted" style="margin:0">لینک اشتراک هر کاربر به شکل
@@ -1556,9 +1692,40 @@ function renderDashboard(state, csrf, url, error = "") {
   );
 }
 
-function inboundCard(inbound, csrf, host) {
+function cleanIpsCard(state, csrf) {
+  const custom = Array.isArray(state.cleanIps) ? state.cleanIps : [];
+  const ips = activeIps(state);
+  const isCustom = custom.length > 0;
+  return `<div class="card reveal" id="clean-ips" style="margin-top:16px">
+    <div class="inbound-head">
+      <div>
+        <h2 style="margin:0">آی‌پی‌های تمیز <span class="badge cyan" dir="ltr">${ips.length} IP</span> ${isCustom ? `<span class="badge">لیست سفارشی</span>` : `<span class="badge">پیش‌فرض</span>`}</h2>
+        <div class="muted">هر کاربر برای هر آی‌پی، یک لینک اتصال جایگزین می‌گیرد؛ SNI و Host روی دامنهٔ عمومی همین پنل می‌ماند.</div>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <a class="btn sm primary" href="${IP_SCANNER_DOWNLOAD_URL}" target="_blank" rel="noopener">دانلود IP Scanner</a>
+        <a class="btn sm" href="${IP_SCANNER_URL}" target="_blank" rel="noopener">مخزن IP Scanner</a>
+      </div>
+    </div>
+    <p class="muted" style="margin:10px 0 8px">
+      با <b>IP Scanner</b> — ابزار متن‌باز و رایگان برای ویندوز، لینوکس، مک و اندروید — آی‌پی‌های تمیز را از شبکهٔ خودتان پیدا کنید.
+      خروجی <code dir="ltr">TXT</code> آن را در کادر زیر بچسبانید (هر خط یک <code dir="ltr">ip:port</code> یا <code dir="ltr">ip</code>) تا لینک‌های اشتراک کاربران با همان آی‌پی‌ها ساخته شود.
+    </p>
+    <form method="POST" action="/ips/import">
+      <input type="hidden" name="csrf" value="${csrf}">
+      <label>لیست آی‌پی تمیز (هر خط یکی؛ حداکثر ${MAX_CLEAN_IPS} آی‌پی)</label>
+      <textarea name="ips" rows="5" dir="ltr" placeholder="104.16.132.229:443&#10;172.64.180.10:443&#10;# IPv6: [2606:4700:3030::1]:443"></textarea>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button class="btn primary" type="submit">ذخیرهٔ لیست آی‌پی</button>
+        ${isCustom ? `<button class="btn" type="submit" formaction="/ips/reset" formnovalidate onclick="return confirm('فهرست سفارشی حذف و ${DEFAULT_IPS.length} آی‌پی پیش‌فرض برگردد؟')">بازگشت به لیست پیش‌فرض</button>` : ""}
+      </div>
+    </form>
+  </div>`;
+}
+
+function inboundCard(inbound, csrf, host, state) {
   const clients = inbound.clients.length
-    ? inbound.clients.map((client) => clientCard(inbound, client, csrf, host)).join("")
+    ? inbound.clients.map((client) => clientCard(inbound, client, csrf, host, state)).join("")
     : `<p class="muted" style="margin:0">کاربری ندارد.</p>`;
 
   return `<div class="card reveal">
@@ -1618,8 +1785,8 @@ function inboundCard(inbound, csrf, host) {
   </div>`;
 }
 
-function clientCard(inbound, client, csrf, host) {
-  const { main, ips } = linksFor(inbound, client, host);
+function clientCard(inbound, client, csrf, host, state) {
+  const { main, ips } = linksFor(inbound, client, host, state);
   const sub = `https://${host}/sub/${client.token}`;
   const subView = `${sub}/view`;
   const ipsUrl = `${sub}/ips`;
@@ -1670,7 +1837,7 @@ function renderSubView(inbound, client, main, ips, host) {
   const subBase = `https://${host}/sub/${client.token}`;
   const ipsUrl = `${subBase}/ips`;
   const ipsJsonUrl = `${ipsUrl}?format=json`;
-  const ipLines = ips.map((item) => `${item.address}:${PUBLIC_PORT}`).join("\n");
+  const ipLines = ips.map((item) => `${item.address}:${item.port}`).join("\n");
   const rows = [main, ...ips.map((item) => item.link)]
     .map((link, index) => `<div class="linkline">
       <code dir="ltr" title="${esc(link)}">${esc(link)}</code>
@@ -1679,8 +1846,8 @@ function renderSubView(inbound, client, main, ips, host) {
     </div>`)
     .join("");
   const ipCards = ips.map((item) => `<div class="ip">
-      <span dir="ltr"><b>${esc(item.address)}:${PUBLIC_PORT}</b><br><span class="muted">${esc(item.label)}</span></span>
-      <button class="btn sm" type="button" data-copy="${esc(item.address)}:${PUBLIC_PORT}">کپی IP</button>
+      <span dir="ltr"><b>${esc(item.address)}:${item.port}</b><br><span class="muted">${esc(item.label)}</span></span>
+      <button class="btn sm" type="button" data-copy="${esc(item.address)}:${item.port}">کپی IP</button>
     </div>`).join("");
 
   return layout(
@@ -1693,7 +1860,7 @@ function renderSubView(inbound, client, main, ips, host) {
 
       <div class="card" style="margin-top:14px">
         <h2 style="margin:0 0 8px">آی‌پی‌های تمیز (${ips.length})</h2>
-        <p class="muted" style="margin-top:0">این آی‌پی‌ها روی پورت <code>${PUBLIC_PORT}</code> با همان دامنهٔ <code dir="ltr">${esc(host)}</code> به‌عنوان SNI/Host کار می‌کنند.</p>
+        <p class="muted" style="margin-top:0">این آی‌پی‌ها روی پورت مشخص‌شده (پیش‌فرض <code>${PUBLIC_PORT}</code>) با همان دامنهٔ <code dir="ltr">${esc(host)}</code> به‌عنوان SNI/Host کار می‌کنند.</p>
         <div class="linkline">
           <code dir="ltr" style="flex:1;min-width:180px">${esc(ipsUrl)}</code>
           <a class="btn sm" href="${esc(ipsUrl)}" target="_blank" rel="noopener">مشاهدهٔ لیست</a>
@@ -1711,6 +1878,17 @@ function renderSubView(inbound, client, main, ips, host) {
 
       <div class="links" style="margin-top:14px">${rows}</div>
       <p class="muted" style="margin-top:14px">لینک اشتراک (base64) را از دکمهٔ «کپی اشتراک» صفحهٔ پنل بردارید.</p>
+    </div>
+    <div class="card reveal" style="margin-top:14px">
+      <h2 style="margin:0 0 6px">آی‌پی تمیز بیشتری می‌خواهید؟</h2>
+      <p class="muted" style="margin-top:0">
+        با <b>IP Scanner</b> — ابزار متن‌باز و رایگان برای ویندوز، لینوکس، مک و اندروید — آی‌پی‌های تمیز را از شبکهٔ خودتان پیدا کنید
+        و برای افزودن به این پنل، خروجی <code dir="ltr">TXT</code> را در داشبورد پنل بچسبانید.
+      </p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <a class="btn sm primary" href="${IP_SCANNER_DOWNLOAD_URL}" target="_blank" rel="noopener">دانلود IP Scanner</a>
+        <a class="btn sm" href="${IP_SCANNER_URL}" target="_blank" rel="noopener">مخزن GitHub</a>
+      </div>
     </div>`,
     { topRight: `<span class="dot" dir="ltr">${ips.length + 1} endpoint</span>` },
   );

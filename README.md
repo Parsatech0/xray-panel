@@ -18,6 +18,10 @@ Manage inbounds, clients, subscriptions and clean-IP link variants from one dark
 
 ---
 
+> **Need clean IPs that work on your network?** Download the companion **[IP Scanner](https://github.com/Parsatech0/ip-scanner/releases/latest)** — open source, for Windows · Linux · macOS · Android — scan from your own connection, then paste the results into the panel. Jump to [Finding clean IPs with IP Scanner](#ip-scanner).
+
+---
+
 ## Table of contents
 
 1. [What this project is](#what-this-project-is)
@@ -28,12 +32,13 @@ Manage inbounds, clients, subscriptions and clean-IP link variants from one dark
 6. [Quick start B — Workers-native panel (no server)](#quick-start-b--workers-native-panel-no-server)
 7. [Quick start C — Edge proxy in front of a tunnel](#quick-start-c--edge-proxy-in-front-of-a-tunnel)
 8. [Subscriptions and clean-IP links](#subscriptions-and-clean-ip-links)
-9. [Connecting with a real Xray client](#connecting-with-a-real-xray-client)
-10. [Testing & verification](#testing--verification)
-11. [Project structure](#project-structure)
-12. [Security notes](#security-notes)
-13. [Troubleshooting](#troubleshooting)
-14. [Documentation index](#documentation-index)
+9. [Finding clean IPs with IP Scanner](#ip-scanner)
+10. [Connecting with a real Xray client](#connecting-with-a-real-xray-client)
+11. [Testing & verification](#testing--verification)
+12. [Project structure](#project-structure)
+13. [Security notes](#security-notes)
+14. [Troubleshooting](#troubleshooting)
+15. [Documentation index](#documentation-index)
 
 ---
 
@@ -44,7 +49,7 @@ Manage inbounds, clients, subscriptions and clean-IP link variants from one dark
 - **Inbounds** (VLESS, VMess, Trojan, Shadowsocks · TCP/WebSocket/gRPC · none/TLS/Reality)
 - **Clients** with UUID, traffic quota, expiry date, IP limit and auto-disable
 - **Subscriptions** (`/sub/<token>`) that v2rayNG, Nekoray, Streisand and any Xray client can import
-- **Clean-IP links** — every client gets alternative links for hundreds of Cloudflare edge IPs; only the dialled address changes, TLS SNI and WebSocket Host stay on your public domain
+- **Clean-IP links** — every client gets alternative links for hundreds of Cloudflare edge IPs; only the dialled address changes, TLS SNI and WebSocket Host stay on your public domain; use the companion [IP Scanner](https://github.com/Parsatech0/ip-scanner) to find fresh clean IPs on your own network and paste them into the panel
 - **Traffic accounting** from the Xray gRPC Stats API
 - **One-click Xray service control** (start / restart / stop via systemd)
 - **A Cloudflare Workers-native twin** (`worker-panel.js`) that lives entirely on Cloudflare's edge, needs no VPS, and can either relay to an origin Xray server or terminate VLESS itself
@@ -84,11 +89,13 @@ Branding: the panel emblem + **Xray Panel** header and a `Parsatech0` footer wit
 - Backup / restore as JSON (inbounds + clients, never admin passwords)
 - Optional Telegram bot (`/status`, `/traffic`, `/expired`, `/help`) with owner-chat registration
 
-**Clean IPs**
-- Managed list (IPv4 + IPv6, validated with `ipaddress`) — **423** preloaded in the Workers panel and **432** defaults in the Python panel (limit 512)
+**Clean IPs & IP Scanner**
+- Managed list (IPv4 + IPv6, validated) — **423** preloaded in the Workers panel and **432** defaults in the Python panel (limit 512)
+- **[IP Scanner](https://github.com/Parsatech0/ip-scanner)** integration: one-click download links in the panel and docs; paste its `TXT` output into the Workers dashboard to replace the clean-IP list (stored in KV, up to 512 entries, per-IP ports)
+- Editable at runtime: Workers dashboard → **آی‌پی‌های تمیز** card (import / reset, CSRF-protected); Python panel → `/ips` page
 - Per-client IP connection grid; copy a ready link for any IP without leaving the page
-- `GET /ips/ping` TCP latency probe that ranks IPs by round-trip time
-- Workers panel: `/sub/<token>/ips` (plain `ip:443` lines), `/sub/<token>/ips?format=json`, and a visible IP grid on `/sub/<token>/view`
+- `GET /ips/ping` TCP latency probe that ranks IPs by round-trip time (Python panel)
+- Workers panel: `/sub/<token>/ips` (plain `ip:port` lines), `/sub/<token>/ips?format=json` (includes `source` and per-IP `port`), and a visible IP grid on `/sub/<token>/view`
 - Links always keep `sni` and `host` on the public hostname, so the Worker routes the same inbound
 
 **Workers-native panel (`worker-panel.js`)**
@@ -356,8 +363,10 @@ npx wrangler dev --config wrangler.panel.toml --port 8790 --ip 127.0.0.1
 | `/ws` (any inbound path) | WebSocket upgrade | Relay to origin Xray, or edge VLESS |
 | `/sub/<token>` | GET | Base64 subscription: main link + one link per clean IP |
 | `/sub/<token>/view` | GET | Human-readable page: QR, links, **clean IP grid**, copy buttons |
-| `/sub/<token>/ips` | GET | Plain text `ip:443` lines |
-| `/sub/<token>/ips?format=json` | GET | JSON `{ host, port, count, ips: [{ address, port, label, link }] }` |
+| `/sub/<token>/ips` | GET | Plain text `ip:port` lines |
+| `/sub/<token>/ips?format=json` | GET | JSON `{ host, port, count, source, ips: [{ address, port, label, link }] }` |
+| `/ips/import` | POST | Dashboard form: paste IP Scanner output (`ip:port` / `ip` per line) → saved to KV |
+| `/ips/reset` | POST | Dashboard form: clear custom list and restore `DEFAULT_IPS` |
 | `/logo.png`, `/favicon.png`, `/icon.svg` | GET | Branding assets (base64 PNG / inline SVG) |
 
 ### 5. Editing the clean-IP list
@@ -372,7 +381,10 @@ const DEFAULT_IPS = [
 ];
 ```
 
-Edit the array and re-run `deploy_panel.py` (it reuses the KV namespace and secrets from `.env.cloudflare`). No change to the KV state is needed.
+You can change the list in two ways:
+
+- **From the dashboard (recommended, no redeploy):** run [IP Scanner](#ip-scanner), copy its `TXT` output and paste it into the **آی‌پی‌های تمیز** card → **ذخیرهٔ لیست آی‌پی**. Entries are validated (IPv4/IPv6, optional port, max 512), stored in `state.cleanIps` inside the KV document, and used immediately by every `/sub/<token>*` endpoint and client card. **بازگشت به لیست پیش‌فرض** clears the custom list and falls back to `DEFAULT_IPS`.
+- **In code:** edit `DEFAULT_IPS` and re-run `deploy_panel.py` (it reuses the KV namespace and secrets from `.env.cloudflare`). A custom KV list, if present, still takes precedence over `DEFAULT_IPS`.
 
 ---
 
@@ -409,14 +421,72 @@ Subscription endpoints in the Workers panel:
 |---|---|
 | `/sub/<token>` | Base64 of all links, one per line (main + every clean IP) — importable by clients |
 | `/sub/<token>/view` | HTML page with QR, copy buttons and the **«آی‌پی‌های تمیز»** grid |
-| `/sub/<token>/ips` | Plain text, one `address:443` per line |
-| `/sub/<token>/ips?format=json` | `{ "host", "port": 443, "count", "ips": [ { "address", "port", "label", "link" } ] }` |
+| `/sub/<token>/ips` | Plain text, one `address:port` per line |
+| `/sub/<token>/ips?format=json` | `{ "host", "port": 443, "count", "source", "ips": [ { "address", "port", "label", "link" } ] }` |
 
 In the Python panel:
 
 - `/sub/<token>` returns the base64 main link, `/sub/<token>/view` renders the page with QR.
 - The client detail page has the **اتصال از طریق آی‌پی** grid with a ready link per clean IP.
 - `/ips` manages the list (add / delete / restore defaults) and `/ips/ping` measures TCP latency to rank IPs.
+
+---
+
+<a id="ip-scanner"></a>
+## Finding clean IPs with IP Scanner
+
+[**IP Scanner**](https://github.com/Parsatech0/ip-scanner) is the companion tool from the same author: an open-source (MIT) Rust scanner for **Windows, Linux, macOS and Android** that finds clean / white IPs **from your own network**. Instead of trusting a fixed list, scan for addresses that answer your ISP right now and feed them into the panel.
+
+[![IP Scanner release](https://img.shields.io/badge/Download-IP%20Scanner%20v1.1.0-5f76e8?logo=github)](https://github.com/Parsatech0/ip-scanner/releases/latest)
+[![IP Scanner repo](https://img.shields.io/badge/GitHub-Parsatech0%2Fip--scanner-181717?logo=github)](https://github.com/Parsatech0/ip-scanner)
+
+### 1. Download IP Scanner
+
+| Platform | Download | Notes |
+|---|---|---|
+| **Windows installer (recommended)** | [`IPScanner-1.1.0-installer-windows-x64.exe`](https://github.com/Parsatech0/ip-scanner/releases/download/v1.1.0/IPScanner-1.1.0-installer-windows-x64.exe) | Installs the desktop app, Start Menu/Desktop shortcuts and an uninstall entry (no admin rights) |
+| Windows portable | [`IPScanner-1.1.0-portable-windows-x64.zip`](https://github.com/Parsatech0/ip-scanner/releases/download/v1.1.0/IPScanner-1.1.0-portable-windows-x64.zip) | GUI + CLI + Cloudflare range files in one folder |
+| Windows CLI | [`IPScanner-1.1.0-cli-windows-x64.exe`](https://github.com/Parsatech0/ip-scanner/releases/download/v1.1.0/IPScanner-1.1.0-cli-windows-x64.exe) | Standalone scriptable command-line scanner |
+| Linux GUI / CLI | [Releases](https://github.com/Parsatech0/ip-scanner/releases/latest) | `.tar.gz` GUI and single-file CLI (`linux-x64`, `linux-arm64`, `linux-armv7`) |
+| macOS GUI / CLI | [Releases](https://github.com/Parsatech0/ip-scanner/releases/latest) | Apple Silicon and Intel builds |
+| Android | [`IPScanner-1.1.0-android-universal.apk`](https://github.com/Parsatech0/ip-scanner/releases/download/v1.1.0/IPScanner-1.1.0-android-universal.apk) | Scan from the phone that actually uses the connection |
+
+Full asset list, checksums and CLI reference: **[Parsatech0/ip-scanner](https://github.com/Parsatech0/ip-scanner)** · [Persian README](https://github.com/Parsatech0/ip-scanner/blob/main/README.fa.md).
+
+> The binaries are not code-signed. On Windows choose **More info → Run anyway** if SmartScreen appears; on macOS right-click the app → **Open**.
+
+### 2. Scan from the network that will use the VPN
+
+"Clean" is relative to your ISP, region and the current wave of filtering — run the scan on the same device/network you will connect from.
+
+- **Desktop app (Windows / Linux / macOS):** keep the **Cloudflare** preset, choose **HTTP** mode (use **TLS** or **TCP** on heavily filtered/national-internet connections), press **Start scan**. Working IPs appear fastest-first; use **Save TXT** or **Copy all**.
+- **CLI:**
+
+```bash
+# Windows (from the extracted portable folder)
+.\IPScanner-1.1.0-cli-windows-x64.exe --file ranges/cloudflare-v4.txt --random --limit 1000 --output clean-ips.txt
+
+# Linux / macOS
+chmod +x IPScanner-1.1.0-cli-linux-x64
+./IPScanner-1.1.0-cli-linux-x64 --file ranges/cloudflare-v4.txt --random --limit 1000 --output clean-ips.txt
+```
+
+The output file contains one `ip:port` per line, fastest first — exactly the format the panel expects.
+
+### 3. Feed the results into the panel
+
+**Workers panel (`worker-panel.js`):**
+
+1. Open the dashboard → **آی‌پی‌های تمیز** card (it has direct **دانلود IP Scanner** / **مخزن IP Scanner** buttons).
+2. Paste the scanner's `TXT` output into the textarea and press **ذخیرهٔ لیست آی‌پی**. Up to 512 IPs are validated and stored in KV (`state.cleanIps`).
+3. Every `/sub/<token>`, `/sub/<token>/view`, `/sub/<token>/ips` (`?format=json` reports `"source": "custom"`) and client card now uses the scanned IPs, honouring each IP's port.
+4. Press **بازگشت به لیست پیش‌فرض** at any time to restore the 423 built-in Cloudflare addresses.
+
+**Python panel (`app/`):** open **آی‌پی‌های تمیز** (`/ips`), add the scanner's IPs (`ip`, `ip:port`, IPv4/IPv6 and optional labels are supported) and use `/ips/ping` to rank them by TCP latency from your server.
+
+**Any Xray client manually:** replace only `settings.address` with a scanned IP and keep `sni` / `host` on the panel's public domain (see the flat VLESS config below).
+
+> The panel does not probe candidates itself — IP Scanner tests from the client side, which is what actually matters behind national-internet filtering.
 
 ---
 
@@ -600,6 +670,7 @@ xray-panel/
 - [`docs/cloudflare-worker.md`](docs/cloudflare-worker.md) — Persian step-by-step for the WebSocket relay (`worker.js`)
 - [`docs/cloudflare-inbounds.md`](docs/cloudflare-inbounds.md) — which inbound types work behind the orange cloud
 - [`deploy/nginx/README.md`](deploy/nginx/README.md) — nginx vhost, Let's Encrypt / Cloudflare Origin certificate, firewall
+- [`Parsatech0/ip-scanner`](https://github.com/Parsatech0/ip-scanner) — companion clean-IP scanner (Windows / Linux / macOS / Android) with its own English & Persian docs
 - [`README.fa.md`](README.fa.md) — Persian version of this document
 
 ---
