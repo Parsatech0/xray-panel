@@ -2,7 +2,9 @@
 
 # Xray Panel — AI Setup Prompt
 
-**Give this file (plus your Cloudflare API token) to an AI coding assistant and it will deploy the Workers-native panel for you.**
+**Give this file (plus your Cloudflare API token) to an AI coding assistant and it will launch / deploy the existing Workers-native panel in this repository for you — no new panel is designed or built.**
+
+> **Important:** this is a **deploy-only** prompt. It tells the AI to bring **this exact panel** online using the files already in the repo (`worker-panel.js` + `deploy/cloudflare/deploy_panel.py`). It explicitly forbids building a new panel, rewriting the code, or creating a different project.
 
 [English](#english) · [فارسی](#فارسی)
 
@@ -33,9 +35,16 @@
 ### Copy-paste prompt (English)
 
 ```text
-You are deploying the Cloudflare Workers-native panel from the repository
-https://github.com/Parsatech0/xray-panel for me. I am not a programmer — do the
-whole setup yourself, step by step, and tell me what you are doing in simple words.
+Your job is ONLY to deploy (bring online) the EXISTING Xray Panel that is
+already built in this repository. Do NOT build a new panel, do NOT design or
+write a new one, do NOT rewrite or simplify worker-panel.js, and do NOT change
+the UI, features or code — everything is already implemented and tested.
+
+Repository: https://github.com/Parsatech0/xray-panel (branch: main)
+Existing panel that must be launched: worker-panel.js (the Cloudflare Workers-
+native panel — dashboard, inbounds, clients, expiry/quota limits, clean-IP
+import from IP Scanner, subscriptions). Deployment script already exists:
+deploy/cloudflare/deploy_panel.py
 
 My Cloudflare API token: <PASTE_CLOUDFLARE_API_TOKEN>
 Desired panel name: <DESIRED_PANEL_NAME>          (for example: xray-panel)
@@ -43,42 +52,47 @@ Desired panel password: <DESIRED_PANEL_PASSWORD>
 Repository branch: main
 
 Requirements:
-1. Work in a local clone of the repository (do not fork it unless needed).
-2. Check that Python 3.11+ and httpx are available; if not, install what is
-   needed (pip install -r requirements.txt).
-3. Never print, echo, log or commit the API token. Never put the token, the
-   panel password, .env.cloudflare, .wrangler/ or other local secrets into git.
-   .env.cloudflare is already gitignored — keep it that way and verify with
+1. Use this repository as-is. If you are already inside a clone, just work in
+   it (git pull is fine). Otherwise clone it locally — do not fork, do not
+   create a new project/folder, do not write a replacement panel.
+2. Check Python 3.11+ and httpx; install only what is missing
+   (pip install -r requirements.txt).
+3. Never print, echo, log or commit the API token. Never put the token, panel
+   password, .env.cloudflare, .wrangler/ or other local secrets into git.
+   .env.cloudflare is already gitignored — keep it that way and check with
    `git check-ignore -v .env.cloudflare`.
-4. Deploy using the REST script in deploy/cloudflare/deploy_panel.py:
-   - Prefer passing the token via the CLOUDFLARE_API_TOKEN environment variable.
-   - Run it with --name "<DESIRED_PANEL_NAME>" and
-     --password "<DESIRED_PANEL_PASSWORD>".
-   - Do NOT rotate the KV namespace or the secrets if this is an existing
-     deployment (reuse the saved .env.cloudflare values).
-5. After deploying, wait for the workers.dev hostname to propagate (retry for
-   up to ~2 minutes on 404/500) and verify:
+4. Deploy the existing worker-panel.js with the existing REST script
+   deploy/cloudflare/deploy_panel.py:
+   - Pass the token via the CLOUDFLARE_API_TOKEN environment variable.
+   - Run: python deploy/cloudflare/deploy_panel.py --name "<DESIRED_PANEL_NAME>"
+     --password "<DESIRED_PANEL_PASSWORD>"
+   - If this deployment already exists, do NOT rotate/delete the KV namespace
+     or the saved secrets — reuse the values in .env.cloudflare.
+   - Do not use any other deployment method and do not create new files in the
+     repository (except the gitignored .env.cloudflare created by the script).
+5. Wait for the workers.dev hostname to propagate (retry for up to ~2 minutes
+   on 404/500), then verify:
    - GET https://<name>.<subdomain>.workers.dev/health returns ok:true.
-   - GET /login shows the Xray Panel login page.
-   - POST /login with the panel password returns 302 and a session cookie;
-     the dashboard loads at / and contains "Xray Edge" (or the existing
-     inbounds/clients if the KV already had data).
-   - If the KV namespace is empty, create the first inbound on the dashboard
-     (name "Xray Edge", protocol VLESS, remote empty = edge mode, path /ws)
-     and one test client, then verify /sub/<token> returns a base64
+   - GET /login shows the existing Xray Panel login page.
+   - POST /login with the password returns 302 + a session cookie; GET / loads
+     the dashboard with "Xray Edge" or the existing inbounds/clients.
+   - If the KV namespace is empty, use the dashboard to create the first
+     inbound (name "Xray Edge", protocol VLESS, remote empty = edge mode,
+     path /ws) and one client, then verify /sub/<token> returns a base64
      subscription and /sub/<token>/ips?format=json returns HTTP 200.
-6. Do not overwrite existing KV data. If inbounds or clients already exist,
-   leave them untouched and just confirm they are still listed.
-7. Report back to me at the end (in the language I wrote to you):
+6. Never overwrite or clear existing KV data. Leave existing inbounds and
+   clients untouched and confirm they are still listed.
+7. Report back in the language I wrote to you:
    - the panel login URL and password,
-   - the result of /health and the login test,
-   - the subscription / sub-view URL of any client you created (or the URLs
-     that already exist),
-   - any error message you hit (mask the token with ***).
+   - /health result and login test,
+   - subscription / sub-view URL of any client created (or the existing URLs),
+   - any error (mask the token with ***).
 
-Never invent a different deployment method, never deploy with wrangler if the
-REST script works, and never disable the password check. Keep the repository
-clean (only report `git status` if asked).
+This is a deployment task only: do not build a new panel, do not write new
+code, do not replace worker-panel.js or the deploy script. If something fails,
+fix the environment (token, Python, permissions) or report the exact error
+instead of creating a different panel. Keep the repo clean (no commits unless
+I ask).
 ```
 
 If the token is rejected, create a new custom token with the three permissions in the table above and try again. If you want a different password later, run `deploy_panel.py --password 'New-Password'` again — the KV namespace and existing users stay in place.
@@ -108,10 +122,16 @@ If the token is rejected, create a new custom token with the three permissions i
 ### پرامت آمادهٔ کپی (فارسی)
 
 ```text
-لطفاً پنل بومی Cloudflare Workers را از مخزن
-https://github.com/Parsatech0/xray-panel برای من مستقر کن. من برنامه‌نویس
-نیستم؛ کل مراحل راه‌اندازی را خودت انجام بده و کارهایی که می‌کنی را ساده
-برایم توضیح بده.
+وظیفهٔ تو فقط راه‌اندازی (آنلاین کردن) همین پنل Xray است که از قبل در این
+مخزن ساخته و تست شده است. پنل جدید نساز، از صفر پروژه‌ای درست نکن، کد جدید
+ننویس، worker-panel.js را بازنویسی یا ساده‌سازی نکن و رابط کاربری/قابلیت‌ها
+را تغییر نده — همه‌چیز از قبل پیاده‌سازی و تست شده است.
+
+مخزن: https://github.com/Parsatech0/xray-panel (شاخه: main)
+پنلی که باید راه‌اندازی شود: همان worker-panel.js موجود (پنل بومی Cloudflare
+Workers — داشبورد، اینباندها، کاربران، محدودیت انقضا/حجم، ورود آی‌پی تمیز از
+IP Scanner و اشتراک‌ها). اسکریپت استقرار هم از قبل موجود است:
+deploy/cloudflare/deploy_panel.py
 
 توکن API کلادفلر من: <PASTE_CLOUDFLARE_API_TOKEN>
 نام پنل مورد نظر: <DESIRED_PANEL_NAME>        (مثلاً: xray-panel)
@@ -119,41 +139,45 @@ https://github.com/Parsatech0/xray-panel برای من مستقر کن. من ب�
 شاخهٔ مخزن: main
 
 شرایط:
-۱. روی یک clone محلی از مخزن کار کن (مگر لازم باشد، fork نکن).
-۲. بررسی کن Python 3.11 یا بالاتر و کتابخانهٔ httpx نصب باشند؛ اگر نبودند
-   نصبشان کن (pip install -r requirements.txt).
-۳. توکن API را هرگز چاپ نکن، در لاگ ننویس و commit نکن. توکن، رمز پنل،
-   فایل .env.cloudflare، پوشهٔ .wrangler/ و دیگر اطلاعات محلی را وارد گیت
-   نکن. فایل .env.cloudflare از قبل در .gitignore هست — همین‌طور نگهش دار و
-   با «git check-ignore -v .env.cloudflare» بررسی کن.
-۴. استقرار را با اسکریپت REST یعنی deploy/cloudflare/deploy_panel.py انجام بده:
-   - ترجیحاً توکن را از طریق متغیر محیطی CLOUDFLARE_API_TOKEN بده.
-   - اسکریپت را با ‎--name "<DESIRED_PANEL_NAME>"‎ و
-     ‎--password "<DESIRED_PANEL_PASSWORD>"‎ اجرا کن.
-   - اگر این استقرار قبلاً انجام شده، فضای نام KV و Secretها را عوض نکن
-     (مقادیر ذخیره‌شده در .env.cloudflare را دوباره استفاده کن).
-۵. بعد از استقرار، حدود ۲ دقیقه برای فعال شدن دامنهٔ workers.dev صبر کن
-   (در صورت خطای 404/500 دوباره تلاش کن) و این موارد را بررسی کن:
-   - آدرس GET https://<name>.<subdomain>.workers.dev/health باید ok:true
-     برگرداند.
-   - صفحهٔ GET /login باید صفحهٔ ورود Xray Panel را نشان دهد.
-   - ارسال POST /login با رمز پنل باید 302 و کوکی نشست بدهد؛ داشبورد در /
-     باز شود و «Xray Edge» (یا اینباندها/کاربران موجود در KV) را نشان دهد.
-   - اگر KV خالی است، اولین اینباند را در داشبورد بساز (نام «Xray Edge»،
-     پروتکل VLESS، مقصد خالی = حالت لبه، مسیر /ws) و یک کاربر آزمایشی
-     اضافه کن؛ سپس مطمئن شو /sub/<token> اشتراک base64 را برمی‌گرداند و
+۱. دقیقاً همین مخزن را همان‌طور که هست استفاده کن. اگر از قبل داخل clone آن
+   هستی، همان‌جا کار کن (git pull اشکالی ندارد). وگرنه یک clone محلی بگیر؛
+   fork نکن، پروژه/پوشهٔ جدید نساز و پنل جایگزین ننویس.
+۲. بررسی کن Python 3.11 یا بالاتر و httpx نصب باشند؛ فقط چیزهای کم را نصب کن
+   (pip install -r requirements.txt).
+۳. توکن API را هرگز چاپ نکن، در لاگ ننویس و commit نکن. توکن، رمز پنل، فایل
+   .env.cloudflare، پوشهٔ .wrangler/ و دیگر اطلاعات محلی را وارد گیت نکن.
+   فایل .env.cloudflare از قبل در .gitignore هست — همین‌طور نگهش دار و با
+   «git check-ignore -v .env.cloudflare» بررسی کن.
+۴. همان worker-panel.js موجود را با همان اسکریپت REST یعنی
+   deploy/cloudflare/deploy_panel.py مستقر کن:
+   - توکن را از طریق متغیر محیطی CLOUDFLARE_API_TOKEN بده.
+   - اجرا کن: python deploy/cloudflare/deploy_panel.py --name "<DESIRED_PANEL_NAME>" --password "<DESIRED_PANEL_PASSWORD>"
+   - اگر این استقرار از قبل انجام شده، فضای نام KV و Secretهای ذخیره‌شده را
+     عوض/پاک نکن — همان مقادیر .env.cloudflare را دوباره استفاده کن.
+   - از روش استقرار دیگری استفاده نکن و فایل جدیدی در مخزن نساز (به‌جز فایل
+     .env.cloudflare که خود اسکریپت می‌سازد و در gitignore است).
+۵. حدود ۲ دقیقه برای فعال شدن دامنهٔ workers.dev صبر کن (در خطای 404/500
+   دوباره تلاش کن) و این موارد را بررسی کن:
+   - آدرس GET https://<name>.<subdomain>.workers.dev/health باید ok:true بدهد.
+   - صفحهٔ GET /login باید همان صفحهٔ ورود Xray Panel را نشان دهد.
+   - ارسال POST /login با رمز پنل باید 302 و کوکی نشست بدهد؛ صفحهٔ / باید
+     داشبورد را با «Xray Edge» یا همان اینباندها/کاربران موجود در KV باز کند.
+   - اگر KV خالی است، از خود داشبورد اولین اینباند را بساز (نام «Xray Edge»،
+     پروتکل VLESS، مقصد خالی = حالت لبه، مسیر /ws) و یک کاربر اضافه کن؛ سپس
+     مطمئن شو /sub/<token> اشتراک base64 را برمی‌گرداند و
      /sub/<token>/ips?format=json پاسخ 200 می‌دهد.
-۶. داده‌های موجود در KV را پاک یا بازنویسی نکن. اگر اینباند یا کاربری از قبل
-   وجود دارد، دستشان نزن و فقط تأیید کن که هنوز در فهرست هستند.
-۷. در پایان (به همان زبانی که با تو حرف می‌زنم) این‌ها را به من گزارش بده:
+۶. داده‌های موجود در KV را هرگز پاک یا بازنویسی نکن. اینباندها و کاربران
+   فعلی را دست نزن و فقط تأیید کن که هنوز در فهرست هستند.
+۷. در پایان (به همان زبانی که با تو حرف می‌زنم) گزارش بده:
    - آدرس ورود به پنل و رمز عبور،
    - نتیجهٔ /health و آزمون ورود،
    - آدرس اشتراک / صفحهٔ مشاهدهٔ کاربری که ساختی (یا آدرس‌های موجود)،
    - هر خطایی که دیدی (توکن را با *** پنهان کن).
 
-هرگز روش استقرار دیگری اختراع نکن، تا وقتی اسکریپت REST کار می‌کند با
-wrangler مستقر نکن و بررسی رمز عبور را غیرفعال نکن. مخزن را تمیز نگه دار
-(فقط اگر خواستم خروجی git status را گزارش کن).
+این فقط یک کار «راه‌اندازی» است: پنل جدید نساز، کد جدید ننویس،
+worker-panel.js یا اسکریپت استقرار را عوض نکن. اگر چیزی خطا داد، مشکل محیط
+(توکن، پایتون، دسترسی‌ها) را حل کن یا خطای دقیق را گزارش بده؛ به‌جای آن پنل
+دیگری درست نکن. مخزن را تمیز نگه دار (مگر اینکه بخواهم commit نکن).
 ```
 
 اگر توکن رد شد، یک توکن سفارشی جدید با همان سه مجوز جدول بالا بسازید و دوباره تلاش کنید. اگر بعداً خواستید رمز پنل را عوض کنید، کافی است دوباره `deploy_panel.py --password 'رمز-جدید'` را اجرا کنید؛ فضای نام KV و کاربران فعلی دست‌نخورده می‌مانند.
