@@ -479,46 +479,53 @@ const GB_BYTES = 1024 * 1024 * 1024;
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    try {
+      // WebSocket upgrades are always relayed, never rendered.
+      if ((request.headers.get("Upgrade") || "").toLowerCase() === "websocket") {
+        return await relay(request, env, url, ctx);
+      }
 
-    // WebSocket upgrades are always relayed, never rendered.
-    if ((request.headers.get("Upgrade") || "").toLowerCase() === "websocket") {
-      return relay(request, env, url, ctx);
-    }
+      // Static assets, login and logout do not need KV, so they keep working
+      // even if the KV daily quota is exhausted.
+      if (url.pathname === "/icon.svg") {
+        return new Response(PANEL_ICON, {
+          headers: {
+            "content-type": "image/svg+xml; charset=utf-8",
+            "cache-control": "public, max-age=604800, immutable",
+          },
+        });
+      }
 
-    const state = await loadState(env);
-    const session = await readSession(request, env);
+      if (url.pathname === "/logo.png" || url.pathname === "/favicon.png") {
+        return png(url.pathname === "/favicon.png" ? FAVICON_PNG : LOGO_PNG);
+      }
 
-    if (url.pathname === "/health" || url.pathname === "/healthz") {
-      return json({
-        ok: true,
-        panel: "xray-panel",
-        inbounds: state.inbounds.length,
-        clients: countClients(state),
-        activeClients: countActiveClients(state),
-        time: new Date().toISOString(),
-      });
-    }
+      if (url.pathname === "/login") {
+        if (request.method === "GET") return html(renderLogin(""));
+        return login(request, env);
+      }
+      if (url.pathname === "/logout") {
+        return redirect("/", { "set-cookie": clearCookie() });
+      }
 
-    if (url.pathname === "/login") {
-      if (request.method === "GET") return html(renderLogin(""));
-      return login(request, env);
-    }
-    if (url.pathname === "/logout") {
-      return redirect("/", { "set-cookie": clearCookie() });
-    }
+      let state = await loadState(env);
+      const session = await readSession(request, env);
+      if (ctx && typeof ctx.waitUntil === "function") {
+        try {
+          ctx.waitUntil(flushUsage(env));
+        } catch {}
+      }
 
-    if (url.pathname === "/icon.svg") {
-      return new Response(PANEL_ICON, {
-        headers: {
-          "content-type": "image/svg+xml; charset=utf-8",
-          "cache-control": "public, max-age=604800, immutable",
-        },
-      });
-    }
-
-    if (url.pathname === "/logo.png" || url.pathname === "/favicon.png") {
-      return png(url.pathname === "/favicon.png" ? FAVICON_PNG : LOGO_PNG);
-    }
+      if (url.pathname === "/health" || url.pathname === "/healthz") {
+        return json({
+          ok: true,
+          panel: "xray-panel",
+          inbounds: state.inbounds.length,
+          clients: countClients(state),
+          activeClients: countActiveClients(state),
+          time: new Date().toISOString(),
+        });
+      }
 
     const subMatch = url.pathname.match(/^\/sub\/([A-Za-z0-9_-]{8,64})(?:\/(view|ips))?$/);
     if (subMatch) {
@@ -539,6 +546,9 @@ export default {
           403,
         );
       }
+
+      // Work on a copy so a failed KV write never corrupts the in-memory cache.
+      state = cloneState(state);
 
       if (url.pathname === "/inbounds") {
         return createInbound(env, state, form, csrf, url);
@@ -593,6 +603,9 @@ export default {
     }
 
     return html(renderNotFound(), 404);
+    } catch (error) {
+      return unavailableResponse(request, url, error);
+    }
   },
 };
 
@@ -750,64 +763,123 @@ function usageMeter(client) {
   return `<div class="meter${st.quotaExceeded || pct >= 90 ? " hot" : ""}" title="${pct}%"><i style="width:${pct}%"></i></div>`;
 }
 
+const STATE_CACHE_MS = 15000;
+// Usage counters are committed to KV at most once per this interval per client
+// (and on disconnect when due), keeping the free plan's 1,000 writes/day safe.
+const USAGE_FLUSH_MS = 180000;
+
+let stateCache = null; // { state, at }
+const usageCache = new Map(); // clientId -> latest usage bytes (in-memory)
+const usageWritten = new Map(); // clientId -> value last persisted to KV
+const usageLastWrite = new Map(); // clientId -> epoch ms of last write attempt
+let usageFlushChain = Promise.resolve();
+
+function cloneState(state) {
+  return JSON.parse(JSON.stringify(state));
+}
+
+function kvError(error) {
+  const wrapped = new Error(String((error && error.message) || error || "KV error"));
+  wrapped.cause = error;
+  wrapped.kv = true;
+  return wrapped;
+}
+
 async function loadState(env) {
-  if (!env.PANEL) throw new Error("PANEL KV binding is missing");
-  const raw = await env.PANEL.get("state");
-  if (!raw) return { inbounds: [], cleanIps: [] };
-  try {
-    const parsed = JSON.parse(raw);
-    const inbounds = Array.isArray(parsed.inbounds)
-      ? parsed.inbounds.map((inbound) => ({
-          ...inbound,
-          clients: Array.isArray(inbound.clients)
-            ? inbound.clients.map(normalizeClient)
-            : [],
-        }))
-      : [];
-    // Usage counters live in their own KV keys so relayed traffic never
-    // overwrites concurrent dashboard edits in `state`.
-    const clients = [];
-    for (const inbound of inbounds) {
-      for (const client of inbound.clients) clients.push(client);
-    }
-    if (clients.length) {
-      try {
-        const usage = await Promise.all(
-          clients.map((client) =>
-            env.PANEL.get(`usage:${client.id}`).catch(() => null),
-          ),
-        );
-        clients.forEach((client, index) => {
-          const rawUsage = usage[index];
-          if (rawUsage === null || rawUsage === undefined) return;
-          const value = Number(rawUsage);
-          if (Number.isFinite(value) && value >= 0) client.usedBytes = Math.floor(value);
-        });
-      } catch {}
-    }
-    return {
-      inbounds,
-      cleanIps: Array.isArray(parsed.cleanIps)
-        ? parsed.cleanIps
-            .filter((item) => item && isIpLiteral(item.address))
-            .slice(0, MAX_CLEAN_IPS)
-            .map((item) => ({
-              address: String(item.address),
-              port:
-                Number.isInteger(item.port) && item.port >= 1 && item.port <= 65535
-                  ? item.port
-                  : PUBLIC_PORT,
-              label: String(item.label || "").slice(0, 40),
-            }))
-        : [],
-    };
-  } catch {
-    return { inbounds: [], cleanIps: [] };
+  if (!env.PANEL) throw kvError(new Error("PANEL KV binding is missing"));
+  const now = Date.now();
+  if (stateCache && now - stateCache.at < STATE_CACHE_MS) {
+    return stateCache.state;
   }
+
+  let raw;
+  try {
+    raw = await env.PANEL.get("state");
+  } catch (error) {
+    throw kvError(error);
+  }
+
+  let state = { inbounds: [], cleanIps: [] };
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      const inbounds = Array.isArray(parsed.inbounds)
+        ? parsed.inbounds.map((inbound) => ({
+            ...inbound,
+            clients: Array.isArray(inbound.clients)
+              ? inbound.clients.map(normalizeClient)
+              : [],
+          }))
+        : [];
+      state = {
+        inbounds,
+        cleanIps: Array.isArray(parsed.cleanIps)
+          ? parsed.cleanIps
+              .filter((item) => item && isIpLiteral(item.address))
+              .slice(0, MAX_CLEAN_IPS)
+              .map((item) => ({
+                address: String(item.address),
+                port:
+                  Number.isInteger(item.port) && item.port >= 1 && item.port <= 65535
+                    ? item.port
+                    : PUBLIC_PORT,
+                label: String(item.label || "").slice(0, 40),
+              }))
+          : [],
+      };
+    } catch {
+      state = { inbounds: [], cleanIps: [] };
+    }
+  }
+
+  // Usage counters live in their own KV keys so relayed traffic never
+  // overwrites concurrent dashboard edits in `state`. Each key is read at most
+  // once per isolate; after that the in-memory map is authoritative here and
+  // is flushed back to KV in batches.
+  const clients = [];
+  for (const inbound of state.inbounds) {
+    for (const client of inbound.clients) clients.push(client);
+  }
+  const missing = clients.filter((client) => !usageCache.has(client.id));
+  if (missing.length) {
+    try {
+      const values = await Promise.all(
+        missing.map((client) =>
+          env.PANEL.get(`usage:${client.id}`).catch(() => null),
+        ),
+      );
+      missing.forEach((client, index) => {
+        const rawValue = values[index];
+        const value = Number(rawValue);
+        if (
+          rawValue !== null &&
+          rawValue !== undefined &&
+          Number.isFinite(value) &&
+          value >= 0
+        ) {
+          const total = Math.floor(value);
+          usageCache.set(client.id, total);
+          usageWritten.set(client.id, total);
+          usageLastWrite.set(client.id, Date.now());
+        }
+      });
+    } catch {}
+  }
+  for (const client of clients) {
+    if (usageCache.has(client.id)) client.usedBytes = usageCache.get(client.id);
+  }
+
+  stateCache = { state, at: Date.now() };
+  return state;
 }
 
 async function saveState(env, state) {
-  await env.PANEL.put("state", JSON.stringify(state));
+  try {
+    await env.PANEL.put("state", JSON.stringify(state));
+  } catch (error) {
+    throw kvError(error);
+  }
+  stateCache = { state, at: Date.now() };
 }
 
 function countClients(state) {
@@ -841,25 +913,132 @@ function findClientById(state, id) {
   return null;
 }
 
-async function addClientUsage(env, clientId, delta) {
-  if (!env.PANEL || !clientId || !(delta > 0)) return 0;
-  try {
-    const key = `usage:${clientId}`;
-    const current = Number(await env.PANEL.get(key)) || 0;
-    const next = Math.floor(current + Number(delta || 0));
-    await env.PANEL.put(key, String(next));
-    return next;
-  } catch {
-    return 0;
+function addClientUsage(env, clientId, delta) {
+  if (!clientId) return 0;
+  const amount = Math.floor(Number(delta) || 0);
+  if (!(amount > 0)) return usageCache.get(clientId) || 0;
+  const next = (usageCache.get(clientId) || 0) + amount;
+  usageCache.set(clientId, next);
+  if (stateCache && stateCache.state) {
+    for (const inbound of stateCache.state.inbounds || []) {
+      const found = (inbound.clients || []).find((client) => client.id === clientId);
+      if (found) {
+        found.usedBytes = next;
+        break;
+      }
+    }
   }
+  return next;
+}
+
+function flushUsage(env, force = false) {
+  if (!env || !env.PANEL) return Promise.resolve();
+  usageFlushChain = usageFlushChain
+    .then(async () => {
+      const now = Date.now();
+      const jobs = [];
+      for (const [clientId, total] of usageCache) {
+        if (usageWritten.get(clientId) === total) continue;
+        const last = usageLastWrite.get(clientId) || 0;
+        if (!force && now - last < USAGE_FLUSH_MS) continue;
+        usageLastWrite.set(clientId, now);
+        jobs.push(
+          env.PANEL.put(`usage:${clientId}`, String(total))
+            .then(() => {
+              if (usageCache.get(clientId) === total) usageWritten.set(clientId, total);
+            })
+            .catch(() => {}),
+        );
+      }
+      if (jobs.length) await Promise.all(jobs);
+    })
+    .catch(() => {});
+  return usageFlushChain;
 }
 
 async function removeClientsUsage(env, clients) {
   for (const client of clients || []) {
+    const id = client && client.id;
+    if (!id) continue;
+    usageCache.delete(id);
+    usageWritten.delete(id);
+    usageLastWrite.delete(id);
     try {
-      await env.PANEL.delete(`usage:${client.id}`);
+      await env.PANEL.delete(`usage:${id}`);
     } catch {}
   }
+}
+
+function unavailableResponse(request, url, error) {
+  const text = String((error && error.message) || error || "");
+  const bindingMissing = /binding is missing/i.test(text);
+  // Any other failure coming from a KV read/write is almost always the free
+  // plan's daily quota (429/10048), so treat it as the quota message.
+  const limit =
+    (Boolean(error && error.kv) && !bindingMissing) ||
+    /429|usage limit|rate limit|quota|10048/i.test(text);
+  const code = limit ? "KV_LIMIT" : "SERVICE_ERROR";
+  const message = limit
+    ? "سهمیهٔ روزانهٔ Cloudflare KV برای امروز پر شده است. این محدودیت هر روز ساعت ۰۰:۰۰ UTC (۰۳:۳۰ به وقت تهران) صفر می‌شود؛ یا با ارتقای پلن Workers به Paid این محدودیت برداشته می‌شود."
+    : "خطای موقت در دسترسی به فضای ذخیره‌سازی پنل رخ داد. لطفاً چند لحظه بعد دوباره تلاش کنید.";
+  const headers = { "cache-control": "no-store" };
+  let retryAfter = 60;
+  if (limit) {
+    const now = new Date();
+    const nextMidnight = Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate() + 1,
+    );
+    retryAfter = Math.max(60, Math.ceil((nextMidnight - now.getTime()) / 1000));
+    headers["retry-after"] = String(retryAfter);
+  }
+  const isHealth = url.pathname === "/health" || url.pathname === "/healthz";
+  const wantsJson =
+    isHealth ||
+    (url.pathname.endsWith("/ips") &&
+      new URL(request.url).searchParams.get("format") === "json");
+  if (wantsJson) {
+    return new Response(
+      JSON.stringify({ ok: false, error: code, message }, null, 2),
+      {
+        status: 503,
+        headers: { ...headers, "content-type": "application/json; charset=utf-8" },
+      },
+    );
+  }
+  const title =
+    code === "KV_LIMIT"
+      ? "سهمیهٔ روزانهٔ Cloudflare KV تمام شده است"
+      : "پنل موقتاً در دسترس نیست";
+  const body = `<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title} — Xray Panel</title>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1020;color:#e5e7eb;font-family:system-ui,Tahoma,sans-serif;padding:24px}
+.box{max-width:560px;border:1px solid #26304d;border-radius:16px;padding:24px;background:#111827;line-height:1.9}
+h1{font-size:1.15rem;margin:0 0 12px;color:#fca5a5}
+p{margin:0 0 10px;font-size:.95rem;color:#cbd5e1}
+code{direction:ltr;display:inline-block;background:#0b1020;padding:2px 6px;border-radius:6px;color:#93c5fd}
+small{color:#94a3b8}
+</style>
+</head>
+<body>
+<div class="box">
+<h1>${title}</h1>
+<p>${message}</p>
+${limit ? `<p>زمان تقریبی باقی‌مانده تا ریست: <b>${Math.ceil(retryAfter / 60)} دقیقه</b> (ریست در ۰۰:۰۰ UTC / ۰۳:۳۰ تهران).</p>` : ""}
+<p><small>کد خطا: <code>${code}</code> · این خطا از سهمیهٔ سرویس Cloudflare Workers KV می‌آید، نه از خود پنل.</small></p>
+</div>
+</body>
+</html>`;
+  return new Response(body, {
+    status: 503,
+    headers: { ...headers, "content-type": "text/html; charset=utf-8" },
+  });
 }
 
 /* ------------------------------------------------------------------- auth */
@@ -1137,8 +1316,9 @@ async function createClient(env, state, inboundId, form, csrf, url) {
     return html(renderDashboard(state, csrf, url, quota.error), 400);
   }
 
+  const id = randomId();
   inbound.clients.push({
-    id: randomId(),
+    id,
     email,
     uuid: crypto.randomUUID(),
     token: randomToken(),
@@ -1149,6 +1329,9 @@ async function createClient(env, state, inboundId, form, csrf, url) {
     usedBytes: 0,
   });
   await saveState(env, state);
+  usageCache.set(id, 0);
+  usageWritten.set(id, 0);
+  usageLastWrite.set(id, Date.now());
   return redirect("/?msg=client");
 }
 
@@ -1203,9 +1386,15 @@ async function resetClientUsage(env, state, id) {
   const found = findClientById(state, id);
   if (!found) return redirect("/?msg=missing");
   found.client.usedBytes = 0;
+  usageCache.set(id, 0);
+  usageWritten.delete(id);
   try {
     await env.PANEL.put(`usage:${id}`, "0");
-  } catch {}
+    usageWritten.set(id, 0);
+    usageLastWrite.set(id, Date.now());
+  } catch {
+    usageLastWrite.set(id, 0);
+  }
   await saveState(env, state);
   return redirect("/?msg=usage");
 }
@@ -1334,6 +1523,11 @@ async function subscription(state, request, token, view) {
 
 async function relay(request, env, url, ctx) {
   const state = await loadState(env);
+  if (ctx && typeof ctx.waitUntil === "function") {
+    try {
+      ctx.waitUntil(flushUsage(env));
+    } catch {}
+  }
   const inbound = state.inbounds
     .filter((item) => matchesPath(url.pathname, item.path))
     .sort((a, b) => b.path.length - a.path.length)[0];
@@ -1398,7 +1592,7 @@ function edgeVless(request, inbound, env, state, ctx) {
   return new Response(null, { status: 101, webSocket: client });
 }
 
-const USAGE_FLUSH_MS = 15000;
+const USAGE_COMMIT_MS = 15000;
 
 function serveVless(ws, inbound, env, state, ctx) {
   const allowed = new Map(
@@ -1445,7 +1639,7 @@ function serveVless(ws, inbound, env, state, ctx) {
       flushTimer = null;
     }
     closed = true;
-    keepAlive(commitUsage());
+    keepAlive(commitUsage().then(() => flushUsage(env)));
   };
 
   const stopForLimit = (reason) => {
@@ -1476,8 +1670,8 @@ function serveVless(ws, inbound, env, state, ctx) {
           return;
         }
         if (live.disabled || live.expired) stopForLimit(`subscription ${live.reason}`);
-        keepAlive(commitUsage());
-      }, USAGE_FLUSH_MS);
+        keepAlive(commitUsage().then(() => flushUsage(env)));
+      }, USAGE_COMMIT_MS);
     }
   };
 
@@ -1556,7 +1750,7 @@ function serveVless(ws, inbound, env, state, ctx) {
     const candidate = allowed.get(uuid);
     if (!candidate) return fail();
     if (!clientState(candidate).active) return fail();
-    client = candidate;
+    client = { ...candidate };
 
     const optionLength = buffer[17];
     const base = 18 + optionLength;
