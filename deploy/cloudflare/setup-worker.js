@@ -155,10 +155,13 @@ function resolveCfTarget(method, pathname, searchParams) {
 
   const rest = seg.slice(2);
 
-  // /workers/subdomain  (GET)
+  // /workers/subdomain  (GET, PUT)
   if (rest.length === 2 && rest[0] === "workers" && rest[1] === "subdomain") {
     if (method === "GET") {
       return { url: CF_API_BASE + apiPath.join("/") + "/workers/subdomain", maxBody: 0 };
+    }
+    if (method === "PUT") {
+      return { url: CF_API_BASE + apiPath.join("/") + "/workers/subdomain", maxBody: 4 * 1024 };
     }
     return { error: "method not allowed", status: 405 };
   }
@@ -188,11 +191,12 @@ function resolveCfTarget(method, pathname, searchParams) {
 
   // /storage/kv/namespaces/:id/values/state  (GET, PUT)
   if (
-    rest.length === 5 &&
+    rest.length === 6 &&
     rest[0] === "storage" &&
     rest[1] === "kv" &&
     rest[2] === "namespaces" &&
-    rest[4] === "state"
+    rest[4] === "values" &&
+    rest[5] === "state"
   ) {
     const namespaceId = rest[3];
     if (!ID_RE.test(namespaceId)) return { error: "invalid namespace id", status: 400 };
