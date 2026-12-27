@@ -66,6 +66,11 @@ function upstreamHeaders(request, host, isWebSocket) {
   return headers;
 }
 
+function createWebSocketPair() {
+  const Pair = WebSocketPair;
+  return new Pair();
+}
+
 function pipe(from, to) {
   from.addEventListener("message", (event) => {
     try {
@@ -128,7 +133,7 @@ export default {
         );
       }
       const remote = upstream.webSocket;
-      const pair = new WebSocketPair();
+      const pair = createWebSocketPair();
       const client = pair[0];
       const server = pair[1];
       server.accept();

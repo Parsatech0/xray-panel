@@ -148,7 +148,7 @@ export default {
 
     // Bridge both sockets. WebSocketPair gives us the client half for the
     // response and the server half to pipe data through.
-    const pair = new WebSocketPair();
+    const pair = createWebSocketPair();
     const client = pair[0];
     const server = pair[1];
 
@@ -161,6 +161,11 @@ export default {
     return new Response(null, { status: 101, webSocket: client });
   },
 };
+
+function createWebSocketPair() {
+  const Pair = WebSocketPair;
+  return new Pair();
+}
 
 /** Pipe messages and close events from `from` to `to`. */
 function forward(from, to) {
