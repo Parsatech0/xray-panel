@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>راه‌اندازی پنل Xray روی Cloudflare</title>
+<meta name="description" content="ساخت خودکار پنل Xray روی Cloudflare Workers با API Token">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="aurora"><i></i><i></i><i></i></div>
+<main class="wrap">
+<header class="hero">
+  <div class="logo"><svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+<defs><linearGradient id="pg" x1="9" y1="7" x2="55" y2="57" gradientUnits="userSpaceOnUse">
+<stop stop-color="#a5f3fc"/><stop offset=".55" stop-color="#5eead4"/><stop offset="1" stop-color="#2dd4bf"/>
+</linearGradient></defs>
+<path d="M32 5.6 53.4 18v28L32 58.4 10.6 46V18L32 5.6Z" stroke="url(#pg)" stroke-width="2.8" stroke-linejoin="round"/>
+<path d="M23.5 22.5 40.5 41.5M40.5 22.5 23.5 41.5" stroke="url(#pg)" stroke-width="4.6" stroke-linecap="round"/>
+<circle cx="32" cy="32" r="3.1" fill="url(#pg)"/>
+<circle cx="49.5" cy="15.5" r="2.7" fill="#67e8f9"/>
+</svg></div>
+  <div>
+    <h1>راه‌اندازی خودکار پنل Xray روی Cloudflare</h1>
+    <p>پنل Workers-native را با API Token کلادفلر روی حساب خودتان بسازید و آماده استفاده کنید.</p>
+  </div>
+</header>
+
+<nav class="stages" aria-label="مراحل راه‌اندازی">
+  <div class="stage active" data-stage="1"><b>۱</b>اتصال به Cloudflare</div>
+  <div class="stage" data-stage="2"><b>۲</b>تنظیمات پنل</div>
+  <div class="stage" data-stage="3"><b>۳</b>ساخت و تحویل پنل</div>
+</nav>
+
+<section class="card" id="stepAuth">
+  <h2>۱. اتصال به Cloudflare</h2>
+  <p class="lead">برای ساخت پنل، توکن API حساب Cloudflare خود را وارد کنید. توکن فقط برای ارسال درخواست‌های همین فرایند به API کلادفلر استفاده می‌شود و ذخیره یا لاگ نمی‌شود.</p>
+
+  <div class="seg" role="tablist" aria-label="روش احراز هویت">
+    <button type="button" class="seg-btn active" data-mode="token">API Token (پیشنهادی)</button>
+    <button type="button" class="seg-btn" data-mode="global">Global API Key + Email</button>
+  </div>
+
+  <div id="tokenFields">
+    <div class="field">
+      <label for="apiToken">Cloudflare API Token</label>
+      <div class="input-row">
+        <input id="apiToken" class="ltr" type="password" placeholder="cfut_..." autocomplete="off" spellcheck="false" dir="ltr">
+        <button type="button" class="btn-ghost" data-toggle="apiToken">نمایش</button>
+      </div>
+      <div class="hint">توکن را از بخش My Profile → API Tokens → Create Custom Token بسازید.</div>
+    </div>
+  </div>
+
+  <div id="globalFields" hidden>
+    <div class="field">
+      <label for="email">ایمیل حساب Cloudflare</label>
+      <input id="email" class="ltr" type="email" placeholder="you@example.com" autocomplete="off" spellcheck="false" dir="ltr">
+    </div>
+    <div class="field">
+      <label for="globalKey">Global API Key</label>
+      <div class="input-row">
+        <input id="globalKey" class="ltr" type="password" placeholder="Global API Key" autocomplete="off" spellcheck="false" dir="ltr">
+        <button type="button" class="btn-ghost" data-toggle="globalKey">نمایش</button>
+      </div>
+      <div class="hint">روش Global API Key دسترسی کامل‌تری دارد و امنیت کمتری نسبت به API Token دارد؛ در صورت امکان از API Token استفاده کنید.</div>
+    </div>
+  </div>
+
+  <details class="help">
+    <summary>توکن API چه دسترسی‌هایی لازم دارد؟</summary>
+    <p>یک <strong>Custom Token</strong> بسازید و این سه دسترسی را بدهید:</p>
+    <ul>
+      <li>Account → Workers Scripts → <strong>Edit</strong></li>
+      <li>Account → Workers KV Storage → <strong>Edit</strong></li>
+      <li>Account → Account Settings → <strong>Read</strong></li>
+    </ul>
+    <p>لینک ساخت توکن: <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">dash.cloudflare.com/profile/api-tokens</a></p>
+    <p>هیچ دسترسی Zone یا DNS برای دامنه <code class="ltr">*.workers.dev</code> لازم نیست.</p>
+  </details>
+
+  <button type="button" class="btn block" id="btnConnect">بررسی اتصال و دریافت حساب‌ها</button>
+  <div class="error" id="connectError" hidden></div>
+
+  <div class="account-box" id="accountBox" hidden>
+    <div class="field">
+      <label for="accountSelect">حساب Cloudflare</label>
+      <select id="accountSelect" class="ltr" dir="ltr"></select>
+    </div>
+    <div class="field">
+      <span class="label">زیردامنه Workers (workers.dev)</span>
+      <div class="value-box ltr" id="subdomainExisting" hidden></div>
+      <div id="subdomainInputWrap" hidden>
+        <div class="input-row">
+          <input id="workersSubdomain" class="ltr" type="text" placeholder="my-team" autocomplete="off" spellcheck="false" dir="ltr">
+          <span class="btn-ghost" dir="ltr">.workers.dev</span>
+        </div>
+        <div class="hint">این حساب هنوز زیردامنه workers.dev ندارد؛ یک نام یکتا با حروف کوچک انگلیسی، عدد و خط تیره انتخاب کنید.</div>
+      </div>
+      <div class="hint" id="subdomainHint">آدرس نهایی پنل: <code id="hostPreview" class="ltr">xray-panel.parsatech0-panel.workers.dev</code></div>
+    </div>
+  </div>
+</section>
+
+<section class="card" id="stepConfig" hidden>
+  <h2>۲. تنظیمات پنل</h2>
+  <p class="lead">نام Worker، فضای KV و رمز ورود پنل را مشخص کنید. اگر Worker یا فضای KV از قبل با همین نام وجود داشته باشد، دوباره استفاده می‌شود و داده‌های قبلی KV پاک نمی‌شوند.</p>
+
+  <div class="grid2">
+    <div class="field">
+      <label for="workerName">نام Worker</label>
+      <input id="workerName" class="ltr" type="text" value="xray-panel" autocomplete="off" spellcheck="false" dir="ltr">
+      <div class="hint">حروف کوچک انگلیسی، عدد و خط تیره؛ مثلاً <code class="ltr">xray-panel</code></div>
+    </div>
+    <div class="field">
+      <label for="kvTitle">نام فضای KV</label>
+      <input id="kvTitle" class="ltr" type="text" value="xray-panel" autocomplete="off" spellcheck="false" dir="ltr">
+      <div class="hint">اگر فضای KV با این نام موجود باشد، همان استفاده می‌شود.</div>
+    </div>
+  </div>
+
+  <div class="field">
+    <label for="panelPassword">رمز ورود پنل</label>
+    <div class="input-row">
+      <input id="panelPassword" class="ltr" type="text" autocomplete="off" spellcheck="false" dir="ltr">
+      <button type="button" class="btn-ghost" id="btnGenPass">تولید رمز جدید</button>
+    </div>
+    <div class="hint">این رمز را همین حالا ذخیره کنید؛ پس از ساخت پنل دیگر در این صفحه نمایش داده نمی‌شود (اما هر وقت خواستید می‌توانید دوباره با همین سایت تغییرش دهید).</div>
+  </div>
+
+  <div class="check-row">
+    <input type="checkbox" id="seedInitial" checked>
+    <label for="seedInitial">ساخت کانفیگ آماده VLESS (اینباند «Xray Edge» + کلاینت «parsa»)</label>
+  </div>
+  <div class="field" id="clientEmailWrap">
+    <label for="clientEmail">نام/ایمیل کلاینت اولیه</label>
+    <input id="clientEmail" class="ltr" type="text" value="parsa" autocomplete="off" spellcheck="false" dir="ltr">
+    <div class="hint">اگر فضای KV از قبل داده داشته باشد، دست‌نخورده باقی می‌ماند و کانفیگ جدید ساخته نمی‌شود.</div>
+  </div>
+
+  <div class="notice info">
+    آدرس نهایی پنل: <code id="hostPreview2" class="ltr">xray-panel.parsatech0-panel.workers.dev</code><br>
+    برای کانفیگ اولیه، پنل در حالت Edge (بدون سرور مقصد) با مسیر <code class="ltr">/ws</code> تنظیم می‌شود.
+  </div>
+
+  <button type="button" class="btn block" id="btnDeploy">ساخت پنل روی Cloudflare</button>
+  <div class="error" id="configError" hidden></div>
+</section>
+
+<section class="card" id="progress" hidden>
+  <h2>۳. ساخت پنل</h2>
+  <p class="lead">لطفاً این صفحه را باز نگه دارید؛ مراحل به‌صورت خودکار انجام می‌شوند.</p>
+  <ul class="steps" id="stepList">
+    <li class="step" data-step="subdomain"><span class="dot"></span><span class="step-label">بررسی / ساخت زیردامنه workers.dev</span><span class="state"></span></li>
+    <li class="step" data-step="kv"><span class="dot"></span><span class="step-label">بررسی / ساخت فضای KV</span><span class="state"></span></li>
+    <li class="step" data-step="source"><span class="dot"></span><span class="step-label">دریافت آخرین سورس پنل از گیت‌هاب</span><span class="state"></span></li>
+    <li class="step" data-step="upload"><span class="dot"></span><span class="step-label">آپلود پنل روی Cloudflare Workers</span><span class="state"></span></li>
+    <li class="step" data-step="route"><span class="dot"></span><span class="step-label">فعال‌سازی آدرس workers.dev</span><span class="state"></span></li>
+    <li class="step" data-step="seed"><span class="dot"></span><span class="step-label">ساخت کانفیگ اولیه VLESS</span><span class="state"></span></li>
+    <li class="step" data-step="health"><span class="dot"></span><span class="step-label">بررسی سلامت پنل</span><span class="state"></span></li>
+  </ul>
+  <div class="error" id="deployError" hidden></div>
+</section>
+
+<section class="card" id="result" hidden>
+  <div class="result-head">
+    <div class="ok-badge">✓</div>
+    <div>
+      <h2>پنل شما آماده است</h2>
+      <p>اطلاعات زیر را همین حالا کپی و در جای امن ذخیره کنید.</p>
+    </div>
+  </div>
+
+  <div class="result-row">
+    <span class="result-label">آدرس پنل</span>
+    <div class="url-row">
+      <code id="resPanelUrl" class="ltr"></code>
+      <button type="button" class="copy-btn" data-copy-target="resPanelUrl">کپی</button>
+    </div>
+  </div>
+
+  <div class="result-row">
+    <span class="result-label">صفحه ورود</span>
+    <div class="url-row">
+      <a id="resLoginLink" class="ltr" target="_blank" rel="noopener noreferrer"></a>
+    </div>
+  </div>
+
+  <div class="result-row">
+    <span class="result-label">رمز ورود پنل</span>
+    <div class="url-row">
+      <code id="resPassword"></code>
+      <button type="button" class="copy-btn" data-copy-target="resPassword">کپی</button>
+    </div>
+  </div>
+
+  <div class="result-row" id="resSubWrap" hidden>
+    <span class="result-label">لینک اشتراک (Subscription) کانفیگ اولیه</span>
+    <div class="url-row">
+      <code id="resSubUrl" class="ltr"></code>
+      <button type="button" class="copy-btn" data-copy-target="resSubUrl">کپی</button>
+    </div>
+    <div class="hint">این لینک را در v2rayNG، Nekoray، Hiddify یا برنامه‌های مشابه به‌عنوان Subscription وارد کنید. کانفیگ‌ها و لینک‌های IP تمیز در داشبورد پنل هم موجود است.</div>
+  </div>
+
+  <div class="notice info" id="resSeedNote"></div>
+
+  <div class="result-actions">
+    <a class="btn" id="openPanel" target="_blank" rel="noopener noreferrer">باز کردن پنل</a>
+    <button type="button" class="btn btn-secondary" id="btnAgain">ساخت پنل جدید</button>
+  </div>
+
+  <div class="notice warn">
+    این صفحه هیچ اطلاعاتی را ذخیره نمی‌کند. اگر رمز ورود را گم کنید، می‌توانید دوباره از همین سایت با رمز جدید استفاده کنید؛ داده‌های KV پاک نمی‌شوند. برای امنیت بیشتر، پس از ساخت پنل می‌توانید توکن API را از داشبورد Cloudflare حذف یا بچرخانید.
+  </div>
+</section>
+
+<div class="foot">
+  ساخته‌شده برای پروژه <a href="https://github.com/Parsatech0/xray-panel" target="_blank" rel="noopener noreferrer">xray-panel</a> • توکن شما ذخیره یا لاگ نمی‌شود و فقط برای درخواست‌های همین راه‌اندازی به Cloudflare فرستاده می‌شود.
+</div>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>
