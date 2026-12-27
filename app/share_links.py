@@ -19,6 +19,7 @@ from typing import Optional
 from urllib.parse import quote
 
 import app.models as models
+from app.config import settings
 
 
 def generate_uuid() -> str:
@@ -70,7 +71,14 @@ def _http_params(
         if ids:
             params.append(f"sid={ids[0]}")
     else:
-        params.append("security=none")
+        if settings.PUBLIC_TLS:
+            params.append("security=tls&fp=chrome")
+            if sni:
+                params.append(f"sni={quote(sni, safe='')}")
+            if host_header:
+                params.append(f"host={quote(host_header, safe='')}")
+        else:
+            params.append("security=none")
 
     return params
 
@@ -104,12 +112,18 @@ def build_share_link(
         return None
     dial_host = (address or "").strip() or _sni_host(inbound, host)
     port = address_port or inbound.port
-    sni = _sni_host(inbound, host) if address else None
+    proxy_tls = settings.PUBLIC_TLS and inbound.security == "none"
+    sni = _sni_host(inbound, host) if (address or proxy_tls) else None
+    host_header = (
+        host
+        if (address or (proxy_tls and inbound.transport == "ws"))
+        else None
+    )
     params = "&".join(
         _http_params(
             inbound,
             sni=sni,
-            host_header=host if address else None,
+            host_header=host_header,
         )
     )
     frag = quote(_display_name(inbound, client), safe="")
@@ -149,6 +163,11 @@ def build_share_link(
             ids = s.get("reality_short_ids") or []
             if ids:
                 payload["sid"] = ids[0]
+        elif settings.PUBLIC_TLS:
+            payload["tls"] = "tls"
+            payload["sni"] = sni or host
+            if inbound.transport == "ws":
+                payload["host"] = host
         b64 = base64.b64encode(
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         ).decode("ascii")

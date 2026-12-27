@@ -1,0 +1,85 @@
+#!/bin/sh
+# Minimal systemctl shim so the panel can control Xray inside a container
+# without systemd. Supports the subset used by app/xray_control.py:
+#   systemctl start|stop|restart xray
+#   systemctl is-active xray
+PIDFILE=/run/xray.pid
+CONFIG=/usr/local/etc/xray/config.json
+LOGFILE=/var/log/xray/xray.log
+CMD="$1"
+
+is_running() {
+  [ -f "$PIDFILE" ] || return 1
+  pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
+start_xray() {
+  if is_running; then
+    return 0
+  fi
+  rm -f "$PIDFILE"
+  mkdir -p /var/log/xray /run
+  nohup /usr/local/bin/xray run -config "$CONFIG" >>"$LOGFILE" 2>&1 &
+  echo $! > "$PIDFILE"
+  sleep 1
+  if is_running; then
+    echo "active"
+    return 0
+  fi
+  echo "failed"
+  return 1
+}
+
+stop_xray() {
+  if [ -f "$PIDFILE" ]; then
+    pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+    if [ -n "$pid" ]; then
+      kill "$pid" 2>/dev/null || true
+      n=0
+      while [ "$n" -lt 15 ] && kill -0 "$pid" 2>/dev/null; do
+        sleep 0.2
+        n=$((n + 1))
+      done
+    fi
+    rm -f "$PIDFILE"
+  fi
+  return 0
+}
+
+case "$CMD" in
+  start)
+    start_xray
+    ;;
+  stop)
+    stop_xray
+    ;;
+  restart)
+    stop_xray
+    start_xray
+    ;;
+  is-active)
+    if is_running; then
+      echo "active"
+      exit 0
+    fi
+    echo "inactive"
+    exit 3
+    ;;
+  status)
+    if is_running; then
+      echo "active"
+      exit 0
+    fi
+    echo "inactive"
+    exit 3
+    ;;
+  daemon-reload|enable|disable)
+    exit 0
+    ;;
+  *)
+    echo "unsupported systemctl action: $CMD" >&2
+    exit 1
+    ;;
+esac

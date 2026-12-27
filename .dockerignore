@@ -1,0 +1,16 @@
+.git
+.gitignore
+.github
+.sentry-native
+.wrangler
+**/__pycache__
+**/*.pyc
+*.db
+*.db-*
+.env
+.env.*
+deploy/cloudflare
+docs
+tests_*.py
+worker*.js
+wrangler*.toml

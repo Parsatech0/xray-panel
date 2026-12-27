@@ -32,6 +32,16 @@ class Settings(BaseSettings):
     XRAY_API_HOST: str = "127.0.0.1"
     XRAY_API_PORT: int = 23231
 
+    # Reverse-proxy deployments (Render, containers behind nginx): the public
+    # entry point terminates TLS and forwards plain HTTP/WebSocket to Xray.
+    # When enabled, share links advertise TLS for inbounds whose Xray security
+    # is "none" so clients connect through the HTTPS proxy.
+    PUBLIC_TLS: bool = False
+
+    # Hide the Cloudflare-anycast clean-IP alternatives on non-Cloudflare hosts
+    # (they would not route to this deployment).
+    DISABLE_CLEAN_IPS: bool = False
+
     # Optional background traffic sweep; 0 disables the loop (manual refresh only).
     MONITOR_INTERVAL_SECONDS: int = 0
 

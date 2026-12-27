@@ -26,6 +26,7 @@ from typing import Iterable, Optional
 from sqlalchemy.orm import Session
 
 import app.panel_settings as panel_settings
+from app.config import settings
 
 #: Shipped defaults: one address from each major Cloudflare anycast range.
 DEFAULT_ENTRIES: tuple[tuple[str, int, str], ...] = (
@@ -567,6 +568,8 @@ def parse_list(raw: str) -> list[dict]:
 
 def load(db: Optional[Session]) -> list[dict]:
     """Current list; empty/missing setting means the shipped defaults."""
+    if settings.DISABLE_CLEAN_IPS:
+        return []
     raw = panel_settings.get_setting(db, "clean_ips", "")
     if not (raw or "").strip():
         return _default_entries()
