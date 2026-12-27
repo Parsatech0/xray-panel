@@ -1568,7 +1568,7 @@ async function relay(request, env, url, ctx) {
   const remote = response.webSocket;
   if (!remote) return new Response("upstream refused websocket", { status: 502 });
 
-  const pair = new WebSocketPair();
+  const pair = createWebSocketPair();
   const client = pair[0];
   const server = pair[1];
   server.accept();
@@ -1578,13 +1578,18 @@ async function relay(request, env, url, ctx) {
   return new Response(null, { status: 101, webSocket: client });
 }
 
+function createWebSocketPair() {
+  const Pair = WebSocketPair;
+  return new Pair();
+}
+
 /* edge mode: the Worker itself speaks VLESS, no origin server needed */
 
 function edgeVless(request, inbound, env, state, ctx) {
   if (inbound.protocol !== "vless") {
     return new Response("edge mode supports vless only", { status: 400 });
   }
-  const pair = new WebSocketPair();
+  const pair = createWebSocketPair();
   const client = pair[0];
   const server = pair[1];
   server.accept();
@@ -2076,7 +2081,7 @@ display:inline-flex;align-items:center;gap:6px}
 summary::-webkit-details-marker{display:none}
 summary::before{content:"+";display:inline-grid;place-items:center;width:16px;height:16px;
 border-radius:5px;border:1px solid var(--line);font-size:12px;line-height:1;color:#9df3e2}
-details[open]>summary::before{content:"−"}
+details[open]>summary::before{content:"\u2212"}
 summary:hover{color:#c4f7ef}
 .ipgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:8px;margin-top:9px}
 .ip{display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid var(--line);
