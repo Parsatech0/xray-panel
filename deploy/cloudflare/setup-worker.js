@@ -373,10 +373,10 @@ function assetResponse(asset, text) {
   return textResponse(text, 200, asset.type, extra);
 }
 
-async function handlePanelSource() {
+async function getPanelSource() {
   const now = Date.now();
   if (panelSourceCache.text && now - panelSourceCache.at < PANEL_SOURCE_TTL_MS) {
-    return textResponse(panelSourceCache.text, 200, "application/javascript; charset=utf-8");
+    return panelSourceCache.text;
   }
   const failures = [];
   for (const sourceUrl of PANEL_SOURCE_URLS) {
@@ -407,18 +407,121 @@ async function handlePanelSource() {
         continue;
       }
       panelSourceCache = { text, at: Date.now() };
-      return textResponse(text, 200, "application/javascript; charset=utf-8");
+      return text;
     } catch (error) {
       failures.push(sourceUrl + " -> " + String((error && error.message) || error));
     }
   }
-  return new Response(
-    "Unable to fetch panel source. " + failures.join(" | ").slice(0, 500),
-    {
+  throw new Error("Unable to fetch panel source. " + failures.join(" | ").slice(0, 500));
+}
+
+async function handlePanelSource() {
+  try {
+    return textResponse(await getPanelSource(), 200, "application/javascript; charset=utf-8");
+  } catch (error) {
+    return new Response(String((error && error.message) || error), {
       status: 502,
       headers: baseHeaders({ "Content-Type": "text/plain; charset=utf-8" }),
-    },
+    });
+  }
+}
+
+async function handlePanelSourceInfo() {
+  try {
+    const source = await getPanelSource();
+    return jsonResponse({ ok: true, size: source.length });
+  } catch (error) {
+    return jsonError(String((error && error.message) || error), 502, 1014);
+  }
+}
+
+async function handleDeployUpload(request) {
+  if (!sameOriginOk(request)) {
+    return jsonError("cross-origin request rejected", 403, 1001);
+  }
+  const auth = authHeadersFrom(request);
+  if (!auth) {
+    return jsonError("missing Cloudflare credentials", 401, 1002);
+  }
+  const contentType = (request.headers.get("Content-Type") || "").toLowerCase();
+  if (!contentType.includes("application/json")) {
+    return jsonError("expected application/json", 415, 1007);
+  }
+  const raw = await request.arrayBuffer();
+  if (raw.byteLength > 16 * 1024) {
+    return jsonError("request body too large", 413, 1004);
+  }
+  let payload;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(raw));
+  } catch {
+    return jsonError("invalid JSON", 400, 1008);
+  }
+  if (!payload || typeof payload !== "object") {
+    return jsonError("invalid JSON body", 400, 1008);
+  }
+  const accountId = String(payload.accountId || "");
+  if (!ID_RE.test(accountId)) return jsonError("invalid account id", 400, 1009);
+  const name = String(payload.name || "");
+  if (!SCRIPT_RE.test(name)) return jsonError("invalid worker name", 400, 1010);
+  const namespaceId = String(payload.namespaceId || "");
+  if (!ID_RE.test(namespaceId)) return jsonError("invalid namespace id", 400, 1011);
+  const password = typeof payload.password === "string" ? payload.password : "";
+  if (password.length < 1 || password.length > 512) {
+    return jsonError("invalid panel password", 400, 1012);
+  }
+  const panelSecret = typeof payload.panelSecret === "string" ? payload.panelSecret : "";
+  if (!/^[a-f0-9]{16,128}$/i.test(panelSecret)) {
+    return jsonError("invalid panel secret", 400, 1013);
+  }
+
+  let source;
+  try {
+    source = await getPanelSource();
+  } catch (error) {
+    return jsonError(String((error && error.message) || error), 502, 1014);
+  }
+
+  const metadata = {
+    main_module: "worker-panel.js",
+    compatibility_date: "2026-01-01",
+    bindings: [
+      { type: "kv_namespace", name: "PANEL", namespace_id: namespaceId },
+      { type: "secret_text", name: "PANEL_PASSWORD", text: password },
+      { type: "secret_text", name: "PANEL_SECRET", text: panelSecret },
+    ],
+  };
+  const form = new FormData();
+  form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
+  form.append(
+    "worker-panel.js",
+    new Blob([source], { type: "application/javascript+module" }),
+    "worker-panel.js",
   );
+
+  try {
+    const upstream = await fetchWithTimeout(
+      CF_API_BASE + "accounts/" + accountId + "/workers/scripts/" + name,
+      {
+        method: "PUT",
+        headers: new Headers(auth),
+        body: form,
+        redirect: "manual",
+      },
+      60000,
+    );
+    const body = await upstream.arrayBuffer();
+    const outHeaders = baseHeaders({ "Cache-Control": "no-store" });
+    const upstreamType = upstream.headers.get("Content-Type");
+    if (upstreamType) outHeaders.set("Content-Type", upstreamType);
+    return new Response(body, { status: upstream.status, headers: outHeaders });
+  } catch (error) {
+    return jsonError(
+      "Cloudflare API request failed: " + String((error && error.message) || error),
+      502,
+      1005,
+    );
+  }
 }
 
 async function handleCheck(url) {
@@ -468,6 +571,11 @@ export default {
 
     const path = url.pathname;
 
+    if (path === "/api/deploy/upload") {
+      if (method !== "POST") return jsonError("method not allowed", 405, 1006);
+      return handleDeployUpload(request);
+    }
+
     if (path === "/api/cf/" || path.startsWith("/api/cf/")) {
       if (method !== "GET" && method !== "POST" && method !== "PUT") {
         return jsonError("method not allowed", 405, 1006);
@@ -492,6 +600,8 @@ export default {
         return jsonResponse({ ok: true, service: "xray-panel-setup" });
       case "/api/panel-source":
         return handlePanelSource();
+      case "/api/panel-source-info":
+        return handlePanelSourceInfo();
       case "/api/check":
         return handleCheck(url);
       default:

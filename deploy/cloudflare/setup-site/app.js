@@ -68,6 +68,19 @@
     return { res: res, status: res.status, data: data, text: text };
   }
 
+  async function deployUpload(payload) {
+    var headers = buildAuthHeaders({ 'Content-Type': 'application/json' });
+    var res = await fetch('/api/deploy/upload', {
+      method: 'POST',
+      headers: headers,
+      body: JSON.stringify(payload),
+    });
+    var text = await res.text();
+    var data = null;
+    try { data = JSON.parse(text); } catch (e) {}
+    return { res: res, status: res.status, data: data, text: text };
+  }
+
   function apiMessage(r, title) {
     var msg = '';
     if (r.data && Array.isArray(r.data.errors) && r.data.errors.length) {
@@ -316,34 +329,23 @@
       setStep('kv', 'done', kv.created ? 'ساخته شد' : 'موجود بود');
 
       setStep('source', 'running', 'در حال دریافت...');
-      var srcRes = await fetch('/api/panel-source', { cache: 'no-store' });
-      if (!srcRes.ok) {
-        var srcErr = await srcRes.text();
-        throw new Error('دریافت سورس پنل ناموفق بود: ' + String(srcErr).slice(0, 220));
-      }
-      var panelSource = await srcRes.text();
-      if (panelSource.length < 10000 || panelSource.indexOf('export default') < 0) {
-        throw new Error('سورس دریافتی پنل معتبر به نظر نمی‌رسد.');
+      var infoRes = await fetch('/api/panel-source-info', { cache: 'no-store' });
+      var infoText = await infoRes.text();
+      var infoData = null;
+      try { infoData = JSON.parse(infoText); } catch (e) {}
+      if (!infoRes.ok || !infoData || infoData.ok !== true) {
+        throw new Error('دریافت سورس پنل ناموفق بود: ' + String(infoText).slice(0, 220));
       }
       setStep('source', 'done', '✓');
 
       setStep('upload', 'running', 'در حال آپلود...');
       var panelSecret = randomHex(32);
-      var metadata = {
-        main_module: 'worker-panel.js',
-        compatibility_date: '2026-01-01',
-        bindings: [
-          { type: 'kv_namespace', name: 'PANEL', namespace_id: kv.id },
-          { type: 'secret_text', name: 'PANEL_PASSWORD', text: config.password },
-          { type: 'secret_text', name: 'PANEL_SECRET', text: panelSecret },
-        ],
-      };
-      var form = new FormData();
-      form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
-      form.append('worker-panel.js', new Blob([panelSource], { type: 'application/javascript+module' }), 'worker-panel.js');
-      var up = await cf('/accounts/' + encodeURIComponent(config.acct) + '/workers/scripts/' + encodeURIComponent(config.name), {
-        method: 'PUT',
-        body: form,
+      var up = await deployUpload({
+        accountId: config.acct,
+        name: config.name,
+        namespaceId: kv.id,
+        password: config.password,
+        panelSecret: panelSecret,
       });
       checkOk(up, 'آپلود پنل روی Cloudflare');
       setStep('upload', 'done', '✓');
