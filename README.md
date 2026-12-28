@@ -22,6 +22,8 @@ Manage inbounds, clients, subscriptions and clean-IP link variants from one dark
 
 > **Not comfortable with the terminal?** Copy the ready-made prompt from **[AI_SETUP_PROMPT.md](AI_SETUP_PROMPT.md)**, paste your own Cloudflare API token, and let an AI assistant deploy the panel and hand you the login URL. See [Quick start B](#quick-start-b--workers-native-panel-no-server).
 
+> **No terminal at all?** Use the hosted **[Setup Wizard](https://xray-panel-setup.parsatech0-panel.workers.dev)** — enter your Cloudflare API Token (or account email + Global API Key) and it creates the Workers panel, KV namespace, secrets and an optional first VLESS config in your own account. Credentials are only forwarded to Cloudflare's API and are never stored or logged. See [Quick start B](#quick-start-b--workers-native-panel-no-server).
+
 ---
 
 ## Table of contents
@@ -114,6 +116,7 @@ Branding: the panel emblem + **Xray Panel** header and a `Parsatech0` footer wit
 - Brand assets served from the Worker: `/logo.png`, `/favicon.png`, `/icon.svg`
 - `/health` JSON endpoint for uptime checks (includes `activeClients`)
 - Zero-terminal setup: [AI_SETUP_PROMPT.md](AI_SETUP_PROMPT.md) gives non-programmers a ready prompt to hand to an AI assistant together with their Cloudflare API token
+- Hosted web setup wizard ([xray-panel-setup.parsatech0-panel.workers.dev](https://xray-panel-setup.parsatech0-panel.workers.dev)): deploy the panel from the browser with a Cloudflare API Token or Global API Key + email; no terminal, Python or Wrangler required
 
 **Design & motion**
 - Dark teal glassmorphism, RTL Persian UI, self-hosted Vazirmatn font (no blocked CDN needed)
@@ -307,6 +310,20 @@ Full walkthrough: [`docs/setup-guide.md`](docs/setup-guide.md).
 `worker-panel.js` is a complete panel that runs on Cloudflare Workers. State lives in one KV namespace (`PANEL`), the password and cookie secret are Worker secrets.
 
 > **Prefer an AI to do it?** Open **[AI_SETUP_PROMPT.md](AI_SETUP_PROMPT.md)**, fill in your own Cloudflare API token, panel name and password, and paste the prompt into your AI assistant. It runs the same steps below and reports the login URL back to you.
+
+### Option 0 — Hosted web setup wizard (no terminal)
+
+The fastest way to create a new panel is the hosted setup site:
+
+**https://xray-panel-setup.parsatech0-panel.workers.dev**
+
+1. Create a Cloudflare API token with **Account → Workers Scripts: Edit**, **Workers KV Storage: Edit** and **Account Settings: Read** (or use your account email + Global API Key instead).
+2. Open the site, enter the token (or email + key), and click **بررسی اتصال و دریافت حساب‌ها**.
+3. Select your account, then optionally change the Worker name, KV namespace name, `workers.dev` subdomain and panel login password.
+4. Keep **ساخت کانفیگ اولیه** enabled to create the first `Xray Edge` VLESS inbound and client, or disable it to start with an empty panel.
+5. Click **ساخت پنل** and wait for the health check. The site then shows the panel URL, login password and (if seeded) the subscription URL.
+
+The setup site is stateless: credentials go only to the setup Worker and are forwarded directly to `api.cloudflare.com`; nothing is stored, logged or cached, and the token is never put in a URL. It reuses an existing KV namespace/Worker with the same name and preserves existing KV data. If the free daily KV write quota is already exhausted, the panel deployment still succeeds and the wizard warns you to create the inbound and client from the dashboard later.
 
 ### Prerequisites
 
