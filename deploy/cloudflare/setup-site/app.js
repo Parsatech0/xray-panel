@@ -368,49 +368,54 @@
         seeded = { skipped: true };
       } else {
         setStep('seed', 'running', 'در حال بررسی KV...');
-        var kvPath = '/accounts/' + encodeURIComponent(config.acct) + '/storage/kv/namespaces/' + encodeURIComponent(kv.id) + '/values/state';
-        var current = await cf(kvPath);
-        if (current.status === 404) {
-          var uuid = (window.crypto && typeof crypto.randomUUID === 'function') ? crypto.randomUUID() : randomHex(16);
-          if (!/^[0-9a-f-]{36}$/.test(uuid)) {
-            var h = uuid;
-            uuid = h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20, 32);
-          }
-          var subToken = randomHex(24);
-          var stateObj = {
-            inbounds: [{
-              id: randomHex(5),
-              remark: 'Xray Edge',
-              protocol: 'vless',
-              remote: '',
-              path: '/ws',
-              clients: [{
+        try {
+          var kvPath = '/accounts/' + encodeURIComponent(config.acct) + '/storage/kv/namespaces/' + encodeURIComponent(kv.id) + '/values/state';
+          var current = await cf(kvPath);
+          if (current.status === 404) {
+            var uuid = (window.crypto && typeof crypto.randomUUID === 'function') ? crypto.randomUUID() : randomHex(16);
+            if (!/^[0-9a-f-]{36}$/.test(uuid)) {
+              var h = uuid;
+              uuid = h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20, 32);
+            }
+            var subToken = randomHex(24);
+            var stateObj = {
+              inbounds: [{
                 id: randomHex(5),
-                email: config.clientEmail,
-                uuid: uuid,
-                token: subToken,
-                created: new Date().toISOString(),
-                enabled: true,
-                expiresAt: null,
-                trafficLimitBytes: null,
-                usedBytes: 0,
+                remark: 'Xray Edge',
+                protocol: 'vless',
+                remote: '',
+                path: '/ws',
+                clients: [{
+                  id: randomHex(5),
+                  email: config.clientEmail,
+                  uuid: uuid,
+                  token: subToken,
+                  created: new Date().toISOString(),
+                  enabled: true,
+                  expiresAt: null,
+                  trafficLimitBytes: null,
+                  usedBytes: 0,
+                }],
               }],
-            }],
-            cleanIps: [],
-          };
-          var put = await cf(kvPath, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(stateObj),
-          });
-          checkOk(put, 'ذخیره کانفیگ اولیه در KV');
-          seeded = { created: true, email: config.clientEmail, subUrl: 'https://' + host + '/sub/' + subToken };
-          setStep('seed', 'done', 'ساخته شد');
-        } else if (current.status >= 200 && current.status < 300) {
-          seeded = { existing: true };
-          setStep('seed', 'done', 'داده قبلی حفظ شد');
-        } else {
-          checkOk(current, 'بررسی وضعیت KV');
+              cleanIps: [],
+            };
+            var put = await cf(kvPath, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(stateObj),
+            });
+            checkOk(put, 'ذخیره کانفیگ اولیه در KV');
+            seeded = { created: true, email: config.clientEmail, subUrl: 'https://' + host + '/sub/' + subToken };
+            setStep('seed', 'done', 'ساخته شد');
+          } else if (current.status >= 200 && current.status < 300) {
+            seeded = { existing: true };
+            setStep('seed', 'done', 'داده قبلی حفظ شد');
+          } else {
+            checkOk(current, 'بررسی وضعیت KV');
+          }
+        } catch (seedErr) {
+          seeded = { failed: true, error: String((seedErr && seedErr.message) || seedErr).slice(0, 300) };
+          setStep('seed', 'error', 'هشدار');
         }
       }
 
@@ -464,6 +469,8 @@
       subWrap.hidden = true;
       if (result.seeded && result.seeded.existing) {
         note.textContent = 'فضای KV از قبل داده داشت و دست‌نخورده باقی ماند؛ کانفیگ‌ها و لینک اشتراک را از داشبورد پنل ببینید. فضای KV: ' + result.kvTitle + '.';
+      } else if (result.seeded && result.seeded.failed) {
+        note.textContent = 'پنل با موفقیت نصب شد، اما ساخت کانفیگ اولیه در KV انجام نشد: ' + (result.seeded.error || '') + ' می‌توانید بعد از رفع محدودیت (مثلاً سهمیه روزانه نوشتن KV) از داشبورد پنل اینباند و کلاینت بسازید. فضای KV: ' + result.kvTitle + '.';
       } else {
         note.textContent = 'کانفیگ اولیه ساخته نشد؛ وارد داشبورد پنل شوید و اولین Inbound و Client را بسازید. فضای KV: ' + result.kvTitle + '.';
       }
