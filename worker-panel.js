@@ -501,7 +501,7 @@ export default {
       }
 
       if (url.pathname === "/login") {
-        if (request.method === "GET") return html(renderLogin(""));
+        if (request.method === "GET") return withCors(html(renderLogin("")));
         return login(request, env);
       }
       if (url.pathname === "/logout") {
@@ -517,14 +517,14 @@ export default {
       }
 
       if (url.pathname === "/health" || url.pathname === "/healthz") {
-        return json({
+        return withCors(json({
           ok: true,
           panel: "xray-panel",
           inbounds: state.inbounds.length,
           clients: countClients(state),
           activeClients: countActiveClients(state),
           time: new Date().toISOString(),
-        });
+        }));
       }
 
     const subMatch = url.pathname.match(/^\/sub\/([A-Za-z0-9_-]{8,64})(?:\/(view|ips))?$/);
@@ -1003,7 +1003,11 @@ function unavailableResponse(request, url, error) {
       JSON.stringify({ ok: false, error: code, message }, null, 2),
       {
         status: 503,
-        headers: { ...headers, "content-type": "application/json; charset=utf-8" },
+        headers: {
+          ...headers,
+          "content-type": "application/json; charset=utf-8",
+          ...(isHealth ? { "access-control-allow-origin": "*" } : {}),
+        },
       },
     );
   }
@@ -1850,6 +1854,12 @@ function json(data, status = 200) {
     status,
     headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
   });
+}
+
+function withCors(response) {
+  const headers = new Headers(response.headers);
+  headers.set("access-control-allow-origin", "*");
+  return new Response(response.body, { status: response.status, headers });
 }
 
 function png(base64) {

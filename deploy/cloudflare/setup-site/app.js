@@ -236,21 +236,25 @@
   }
 
   async function waitForHealth(host) {
-    var url = 'https://' + host + '/health';
-    var deadline = Date.now() + 120000;
+    var healthUrl = 'https://' + host + '/health';
+    var loginUrl = 'https://' + host + '/login';
+    var deadline = Date.now() + 150000;
     var last = '';
+    var health = null;
     while (Date.now() < deadline) {
       try {
-        var res = await fetch('/api/check?url=' + encodeURIComponent(url), { cache: 'no-store' });
-        if (res.ok) {
-          var info = await res.json();
-          last = 'HTTP ' + (info.status || 0);
-          if (info.status === 200 && info.body) {
-            try {
-              var parsed = JSON.parse(info.body);
-              if (parsed && parsed.ok === true) return parsed;
-            } catch (e) {}
+        if (!health) {
+          var res = await fetch(healthUrl, { mode: 'cors', cache: 'no-store', credentials: 'omit' });
+          last = 'HTTP ' + res.status;
+          if (res.ok) {
+            var parsed = await res.json();
+            if (parsed && parsed.ok === true) health = parsed;
           }
+        }
+        if (health) {
+          var lr = await fetch(loginUrl, { mode: 'cors', cache: 'no-store', credentials: 'omit' });
+          last = 'login HTTP ' + lr.status;
+          if (lr.status === 200) return health;
         }
       } catch (e) {
         last = String((e && e.message) || e);
@@ -412,17 +416,6 @@
 
       setStep('health', 'running', 'در انتظار انتشار...');
       await waitForHealth(host);
-      var loginDeadline = Date.now() + 45000;
-      while (Date.now() < loginDeadline) {
-        try {
-          var lr = await fetch('/api/check?url=' + encodeURIComponent('https://' + host + '/login'), { cache: 'no-store' });
-          if (lr.ok) {
-            var lj = await lr.json();
-            if (lj.status === 200) break;
-          }
-        } catch (e) {}
-        await sleep(3000);
-      }
       setStep('health', 'done', '✓');
 
       lastResult = {

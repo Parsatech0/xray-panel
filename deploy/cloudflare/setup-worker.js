@@ -49,7 +49,7 @@ const PAGE_CSP = [
   "style-src 'self'",
   "font-src https://cdn.jsdelivr.net",
   "img-src 'self' data:",
-  "connect-src 'self'",
+  "connect-src 'self' https://*.workers.dev",
   "base-uri 'none'",
   "form-action 'none'",
   "frame-ancestors 'none'",
@@ -60,7 +60,6 @@ const PANEL_SOURCE_TTL_MS = 5 * 60 * 1000;
 
 const ID_RE = /^[a-f0-9]{32}$/i;
 const SCRIPT_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const WORKERS_HOST_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+workers\.dev$/;
 
 const assetCache = new Map();
 let panelSourceCache = { text: "", at: 0 };
@@ -524,42 +523,6 @@ async function handleDeployUpload(request) {
   }
 }
 
-async function handleCheck(url) {
-  const raw = url.searchParams.get("url") || "";
-  let parsed;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return jsonResponse({ status: 0, error: "invalid url" }, 400);
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    return jsonResponse({ status: 0, error: "invalid protocol" }, 400);
-  }
-  const hostname = parsed.hostname.toLowerCase();
-  if (!WORKERS_HOST_RE.test(hostname) || parsed.username || parsed.password || parsed.port) {
-    return jsonResponse({ status: 0, error: "host not allowed" }, 400);
-  }
-  if ((parsed.pathname !== "/health" && parsed.pathname !== "/login") || parsed.search || parsed.hash) {
-    return jsonResponse({ status: 0, error: "path not allowed" }, 400);
-  }
-  try {
-    const res = await fetchWithTimeout(
-      parsed.toString(),
-      {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        redirect: "manual",
-        cache: "no-store",
-      },
-      10000,
-    );
-    const body = await res.text();
-    return jsonResponse({ status: res.status, body: body.slice(0, 1000) });
-  } catch (error) {
-    return jsonResponse({ status: 0, error: String((error && error.message) || error) });
-  }
-}
-
 export default {
   async fetch(request) {
     const url = new URL(request.url);
@@ -602,8 +565,6 @@ export default {
         return handlePanelSource();
       case "/api/panel-source-info":
         return handlePanelSourceInfo();
-      case "/api/check":
-        return handleCheck(url);
       default:
         return textResponse("Not found", 404, "text/plain; charset=utf-8");
     }
