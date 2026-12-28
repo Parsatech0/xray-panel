@@ -539,7 +539,7 @@ async function handleCheck(url) {
   if (!WORKERS_HOST_RE.test(hostname) || parsed.username || parsed.password || parsed.port) {
     return jsonResponse({ status: 0, error: "host not allowed" }, 400);
   }
-  if (parsed.pathname !== "/health" || parsed.search || parsed.hash) {
+  if ((parsed.pathname !== "/health" && parsed.pathname !== "/login") || parsed.search || parsed.hash) {
     return jsonResponse({ status: 0, error: "path not allowed" }, 400);
   }
   try {

@@ -412,6 +412,17 @@
 
       setStep('health', 'running', 'در انتظار انتشار...');
       await waitForHealth(host);
+      var loginDeadline = Date.now() + 45000;
+      while (Date.now() < loginDeadline) {
+        try {
+          var lr = await fetch('/api/check?url=' + encodeURIComponent('https://' + host + '/login'), { cache: 'no-store' });
+          if (lr.ok) {
+            var lj = await lr.json();
+            if (lj.status === 200) break;
+          }
+        } catch (e) {}
+        await sleep(3000);
+      }
       setStep('health', 'done', '✓');
 
       lastResult = {
