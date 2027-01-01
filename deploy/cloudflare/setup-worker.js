@@ -1787,30 +1787,46 @@ async function handleBaleBootstrapScript() {
 async function handleBaleRepoArchive() {
   const failures = [];
   for (const sourceUrl of REPO_ARCHIVE_URLS) {
+    // Buffer the archive (the source tarball is well under 1 MB) instead of
+    // streaming the upstream body: piping codeload's chunked response through
+    // the Worker stalled mid-download in production. A buffered Response has
+    // a fixed Content-Length and downloads reliably.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
     try {
-      const upstream = await fetchWithTimeout(
-        sourceUrl,
-        {
-          method: "GET",
-          headers: {
-            Accept: "application/gzip, application/x-gzip, */*",
-            "User-Agent": "xray-panel-setup",
-          },
-          redirect: "follow",
+      const upstream = await fetch(sourceUrl, {
+        method: "GET",
+        headers: {
+          Accept: "application/gzip, application/x-gzip, */*",
+          "User-Agent": "xray-panel-setup",
         },
-        20000,
-      );
-      if (!upstream.ok || !upstream.body) {
+        redirect: "follow",
+        signal: controller.signal,
+      });
+      if (!upstream.ok) {
         failures.push(sourceUrl + " -> HTTP " + upstream.status);
+        continue;
+      }
+      const buffer = await upstream.arrayBuffer();
+      if (!buffer || buffer.byteLength === 0) {
+        failures.push(sourceUrl + " -> empty archive");
         continue;
       }
       const headers = baseHeaders({
         "Content-Type": "application/gzip",
+        "Content-Length": String(buffer.byteLength),
+        "Content-Disposition": 'attachment; filename="xray-panel.tar.gz"',
         "Cache-Control": "no-store",
       });
-      return new Response(upstream.body, { status: 200, headers });
+      return new Response(buffer, { status: 200, headers });
     } catch (error) {
-      failures.push(sourceUrl + " -> " + String((error && error.message) || error));
+      failures.push(
+        sourceUrl +
+          " -> " +
+          String((error && (error.name || error.message)) || error),
+      );
+    } finally {
+      clearTimeout(timer);
     }
   }
   return textResponse(
