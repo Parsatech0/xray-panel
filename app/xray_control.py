@@ -28,11 +28,19 @@ def _systemctl(args: list[str]) -> subprocess.CompletedProcess:
     """Run `systemctl <args>` without a shell (patchable in tests).
 
     When XRAY_SYSTEMCTL_SUDO is enabled (the unprivileged VPS install from
-    deploy/bootstrap.sh), invoke systemctl through `sudo -n`, which is limited
-    by /etc/sudoers.d/xray-panel-xray to start/stop/restart of xray only.
+    deploy/bootstrap.sh), invoke mutating systemctl actions through `sudo -n`,
+    limited by /etc/sudoers.d/xray-panel-xray to start/stop/restart of xray
+    only. Read-only queries such as `is-active` need no privilege and run
+    systemctl directly.
     """
     prefix: list[str] = []
-    if settings.XRAY_SYSTEMCTL_SUDO and hasattr(os, "geteuid") and os.geteuid() != 0:
+    if (
+        settings.XRAY_SYSTEMCTL_SUDO
+        and args
+        and args[0] in ("start", "stop", "restart")
+        and hasattr(os, "geteuid")
+        and os.geteuid() != 0
+    ):
         prefix = ["sudo", "-n"]
     return subprocess.run(
         [*prefix, "systemctl", *args],
