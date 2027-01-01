@@ -17,6 +17,10 @@ const worker = (await import(pathToFileURL(tempModule).href)).default;
 const ORIGIN = "https://setup.example.workers.dev";
 const SECRET = "b".repeat(48);
 const BALE_TOKEN = "123456:TEST-ONLY-TOKEN";
+const SOROUSH_SECRET = "s".repeat(48);
+const SOROUSH_TOKEN = "654321:TEST-ONLY-SOROUSH-TOKEN";
+const RUBIKA_SECRET = "r".repeat(48);
+const RUBIKA_TOKEN = "TEST-ONLY-RUBIKA-TOKEN";
 const ACCOUNT_ID = "a".repeat(32);
 const KV_ID = "c".repeat(32);
 const PANEL_SOURCE =
@@ -44,6 +48,16 @@ const baleSent = [];
 const baleDeleted = [];
 const getUpdatesBodies = [];
 let pollQueue = [];
+const soroushSent = [];
+const soroushDeleted = [];
+const soroushGetUpdatesBodies = [];
+let soroushPollQueue = [];
+const rubikaSent = [];
+const rubikaDeleted = [];
+const rubikaGetUpdatesBodies = [];
+let rubikaPoll = { updates: [], next_offset_id: "" };
+const rubikaChats = new Map();
+const rubikaCalls = [];
 let seedBody = "";
 let cfTokenHeader = "";
 let calls = [];
@@ -83,6 +97,72 @@ globalThis.fetch = async (input, init = {}) => {
       return jsonResponse({ ok: true, result: { username: "test_bot" } });
     }
     return jsonResponse({ ok: true, result: true });
+  }
+  if (url.startsWith("https://api.splus.ir/bot" + SOROUSH_TOKEN + "/")) {
+    const apiMethod = url.split("/").pop();
+    let payload = {};
+    try {
+      payload = JSON.parse(init.body || "{}");
+    } catch {
+      payload = {};
+    }
+    if (apiMethod === "sendMessage") {
+      soroushSent.push(payload);
+      return jsonResponse({ ok: true, result: { message_id: soroushSent.length } });
+    }
+    if (apiMethod === "deleteMessage") {
+      soroushDeleted.push(payload);
+      return jsonResponse({ ok: true, result: true });
+    }
+    if (apiMethod === "getUpdates") {
+      soroushGetUpdatesBodies.push(payload);
+      return jsonResponse({ ok: true, result: soroushPollQueue });
+    }
+    if (apiMethod === "getMe") {
+      return jsonResponse({ ok: true, result: { username: "soroush_test_bot" } });
+    }
+    return jsonResponse({ ok: true, result: true });
+  }
+  if (url.startsWith("https://botapi.rubika.ir/v3/" + RUBIKA_TOKEN + "/")) {
+    const apiMethod = url.split("/").pop();
+    let payload = {};
+    try {
+      payload = JSON.parse(init.body || "{}");
+    } catch {
+      payload = {};
+    }
+    rubikaCalls.push({ method: apiMethod, payload });
+    if (apiMethod === "sendMessage") {
+      rubikaSent.push(payload);
+      return jsonResponse({
+        status: "OK",
+        data: { message_id: String(1000 + rubikaSent.length) },
+      });
+    }
+    if (apiMethod === "deleteMessage") {
+      rubikaDeleted.push(payload);
+      return jsonResponse({ status: "OK", data: {} });
+    }
+    if (apiMethod === "getChat") {
+      const chatId = String(payload.chat_id || "");
+      const chatType = rubikaChats.get(chatId);
+      if (!chatType) return jsonResponse({ status: "INVALID_INPUT", dev_message: "chat not found" });
+      return jsonResponse({
+        status: "OK",
+        data: { chat: { chat_id: chatId, chat_type: chatType } },
+      });
+    }
+    if (apiMethod === "getUpdates") {
+      rubikaGetUpdatesBodies.push(payload);
+      return jsonResponse({ status: "OK", data: rubikaPoll });
+    }
+    if (apiMethod === "getMe") {
+      return jsonResponse({
+        status: "OK",
+        data: { bot: { bot_id: "bot-1", username: "rubika_test_bot" } },
+      });
+    }
+    return jsonResponse({ status: "OK", data: true });
   }
   if (url.startsWith("https://api.cloudflare.com/client/v4/")) {
     const u = new URL(url);
@@ -167,9 +247,9 @@ async function settle() {
   await Promise.all(tasks);
 }
 
-async function sendWebhook(env, update, secret = SECRET) {
+async function sendWebhook(env, update, secret = SECRET, platform = "bale") {
   const res = await worker.fetch(
-    new Request(`${ORIGIN}/bale/webhook/${secret}`, {
+    new Request(`${ORIGIN}/${platform}/webhook/${secret}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(update),
@@ -293,7 +373,7 @@ let vpsToken = "";
   const match = reply.match(/\/bale\/bootstrap\.sh[^\n]*--token ([a-f0-9]{48})/);
   assert.ok(match, "install command should contain a one-time token");
   vpsToken = match[1];
-  const cfgKey = "bale:vps:" + vpsToken;
+  const cfgKey = "vps:" + vpsToken;
   assert.ok(env.BALE_STATE.map.has(cfgKey));
   assert.ok(
     !String(env.BALE_STATE.map.get(cfgKey)).includes(vpsPassword),
@@ -361,5 +441,258 @@ let vpsToken = "";
   console.log("[OK] scheduled polling uses persistent offset");
 }
 
+// --- Soroush+ (Telegram-compatible API) -----------------------------------
+async function sendSoroushText(env, text, chatId = 777, expectedReplies = 1) {
+  const before = soroushSent.length;
+  const update = msg(text, chatId);
+  const res = await sendWebhook(env, update, SOROUSH_SECRET, "soroush");
+  assert.equal(res.status, 200);
+  assert.equal(
+    soroushSent.length,
+    before + expectedReplies,
+    `expected ${expectedReplies} Soroush bot replies for: ${text}`,
+  );
+  return soroushSent[soroushSent.length - 1].text;
+}
+
+{
+  const env = {
+    BOT_STATE: new MemoryKV(),
+    SPLUS_BOT_TOKEN: SOROUSH_TOKEN,
+    SPLUS_WEBHOOK_SECRET: SOROUSH_SECRET,
+    SPLUS_SETUP_ORIGIN: ORIGIN,
+  };
+  const health = await (await worker.fetch(new Request(`${ORIGIN}/health`), env, ctx)).json();
+  assert.equal(health.bale, false);
+  assert.equal(health.soroush, true);
+  assert.equal(health.rubika, false);
+
+  const bad = await sendWebhook(
+    env,
+    msg("/start"),
+    "wrong-sorus-secret",
+    "soroush",
+  );
+  assert.equal(bad.status, 403);
+  assert.equal(soroushSent.length, 0);
+
+  let reply = await sendSoroushText(env, "/start");
+  assert.match(reply, /ربات راه‌اندازی Xray Panel/);
+
+  const before = soroushSent.length;
+  await sendWebhook(env, msg("/start", 555, "group"), SOROUSH_SECRET, "soroush");
+  assert.equal(soroushSent.length, before, "Soroush group chats must be ignored");
+
+  reply = await sendSoroushText(env, "/vps");
+  assert.match(reply, /راه‌اندازی پنل پایتونی روی VPS/);
+  reply = await sendSoroushText(env, "panel.example.com");
+  assert.match(reply, /رمز عبور مدیر پنل/);
+  const passMsgId = messageId;
+  reply = await sendSoroushText(env, "SoroushPass123!");
+  assert.match(reply, /دستور نصب پنل پایتونی روی VPS آماده است/);
+  assert.ok(
+    soroushDeleted.some((item) => item.message_id === passMsgId && item.chat_id === "777"),
+    "Soroush password message should be deleted",
+  );
+  const tokenMatch = reply.match(/\/bale\/bootstrap\.sh[^\n]*--token ([a-f0-9]{48})/);
+  assert.ok(tokenMatch, "Soroush VPS command should carry a one-time token");
+  const soroushVpsToken = tokenMatch[1];
+  assert.ok(env.BOT_STATE.map.has("vps:" + soroushVpsToken));
+  assert.ok(
+    !String(env.BOT_STATE.map.get("vps:" + soroushVpsToken)).includes("SoroushPass123!"),
+    "Soroush VPS config must be encrypted",
+  );
+  assert.ok(!env.BOT_STATE.map.has("soroush:state:777"));
+  const cfgRes = await worker.fetch(
+    new Request(`${ORIGIN}/soroush/vps-config/${soroushVpsToken}`),
+    env,
+    ctx,
+  );
+  assert.equal(cfgRes.status, 200);
+  const cfg = await cfgRes.json();
+  assert.equal(cfg.config.domain, "panel.example.com");
+  assert.equal(cfg.config.adminPassword, "SoroushPass123!");
+  console.log("[OK] Soroush+ flow, Soroush webhook secret, private guard and VPS config");
+}
+
+// --- Soroush+ polling ------------------------------------------------------
+{
+  const env = {
+    BOT_STATE: new MemoryKV(),
+    SPLUS_BOT_TOKEN: SOROUSH_TOKEN,
+    SPLUS_WEBHOOK_SECRET: SOROUSH_SECRET,
+    SPLUS_SETUP_ORIGIN: ORIGIN,
+    SPLUS_TRANSPORT: "polling",
+  };
+  soroushGetUpdatesBodies.length = 0;
+  soroushPollQueue = [
+    {
+      update_id: 91,
+      message: { message_id: 5, chat: { id: 333, type: "private" }, text: "/start" },
+    },
+  ];
+  const beforeSent = soroushSent.length;
+  await worker.scheduled({}, env);
+  soroushPollQueue = [];
+  assert.equal(soroushSent.length, beforeSent + 1);
+  assert.equal(soroushGetUpdatesBodies[0].offset, undefined);
+  assert.equal(await env.BOT_STATE.get("soroush:offset"), "92");
+  await worker.scheduled({}, env);
+  assert.equal(soroushGetUpdatesBodies[1].offset, 92);
+  console.log("[OK] Soroush+ scheduled polling uses persistent offset");
+}
+
+// --- Rubika ----------------------------------------------------------------
+function rubikaUpdate(text, chatId = "rchat777", messageId = "rm1") {
+  return {
+    update: {
+      type: "NewMessage",
+      chat_id: chatId,
+      new_message: {
+        message_id: messageId,
+        text,
+        sender_type: "User",
+        sender_id: "ruser1",
+      },
+    },
+  };
+}
+
+async function sendRubikaText(env, text, chatId = "rchat777", expectedReplies = 1, messageId = "rm1") {
+  const before = rubikaSent.length;
+  const res = await sendWebhook(
+    env,
+    rubikaUpdate(text, chatId, messageId),
+    RUBIKA_SECRET,
+    "rubika",
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.status, "OK");
+  assert.equal(
+    rubikaSent.length,
+    before + expectedReplies,
+    `expected ${expectedReplies} Rubika bot replies for: ${text}`,
+  );
+  return rubikaSent[rubikaSent.length - 1].text;
+}
+
+{
+  const env = {
+    BOT_STATE: new MemoryKV(),
+    RUBIKA_BOT_TOKEN: RUBIKA_TOKEN,
+    RUBIKA_WEBHOOK_SECRET: RUBIKA_SECRET,
+    RUBIKA_SETUP_ORIGIN: ORIGIN,
+  };
+  rubikaChats.clear();
+  rubikaChats.set("rchat777", "User");
+  rubikaChats.set("rgroup1", "Group");
+  rubikaCalls.length = 0;
+  rubikaSent.length = 0;
+  rubikaDeleted.length = 0;
+
+  const health = await (await worker.fetch(new Request(`${ORIGIN}/health`), env, ctx)).json();
+  assert.equal(health.bale, false);
+  assert.equal(health.soroush, false);
+  assert.equal(health.rubika, true);
+
+  const bad = await sendWebhook(env, rubikaUpdate("/start"), "wrong-rubika", "rubika");
+  assert.equal(bad.status, 403);
+  assert.equal(rubikaSent.length, 0);
+
+  let reply = await sendRubikaText(env, "/start");
+  assert.match(reply, /ربات راه‌اندازی Xray Panel/);
+  assert.ok(
+    rubikaCalls.some((call) => call.method === "getChat" && call.payload.chat_id === "rchat777"),
+    "Rubika should verify the chat is private",
+  );
+
+  const before = rubikaSent.length;
+  await sendRubikaText(env, "/start", "rgroup1", 0);
+  assert.equal(rubikaSent.length, before, "Rubika group chats must be ignored");
+
+  // Browser-started bots get a StartedBot update without a text message.
+  const startRes = await sendWebhook(
+    env,
+    { update: { type: "StartedBot", chat_id: "rchat777", started_bot: { chat_id: "rchat777" } } },
+    RUBIKA_SECRET,
+    "rubika",
+  );
+  assert.equal(startRes.status, 200);
+  assert.equal(rubikaSent.length, before + 1);
+  assert.match(rubikaSent[rubikaSent.length - 1].text, /ربات راه‌اندازی Xray Panel/);
+
+  reply = await sendRubikaText(env, "/vps");
+  assert.match(reply, /راه‌اندازی پنل پایتونی روی VPS/);
+  reply = await sendRubikaText(env, "panel.example.com");
+  assert.match(reply, /رمز عبور مدیر پنل/);
+  const passMsgId = "rm-pass";
+  reply = await sendRubikaText(env, "RubikaPass123!", "rchat777", 1, passMsgId);
+  assert.match(reply, /دستور نصب پنل پایتونی روی VPS آماده است/);
+  assert.ok(
+    rubikaDeleted.some((item) => item.message_id === passMsgId && item.chat_id === "rchat777"),
+    "Rubika password message should be deleted",
+  );
+  const tokenMatch = reply.match(/\/bale\/bootstrap\.sh[^\n]*--token ([a-f0-9]{48})/);
+  assert.ok(tokenMatch, "Rubika VPS command should carry a one-time token");
+  const rubikaVpsToken = tokenMatch[1];
+  assert.ok(env.BOT_STATE.map.has("vps:" + rubikaVpsToken));
+  assert.ok(
+    !String(env.BOT_STATE.map.get("vps:" + rubikaVpsToken)).includes("RubikaPass123!"),
+    "Rubika VPS config must be encrypted",
+  );
+  assert.ok(!env.BOT_STATE.map.has("rubika:state:rchat777"));
+  const cfgRes = await worker.fetch(
+    new Request(`${ORIGIN}/bale/vps-config/${rubikaVpsToken}`),
+    env,
+    ctx,
+  );
+  assert.equal(cfgRes.status, 200);
+  const cfg = await cfgRes.json();
+  assert.equal(cfg.config.domain, "panel.example.com");
+  assert.equal(cfg.config.adminPassword, "RubikaPass123!");
+  console.log("[OK] Rubika flow, private-chat getChat guard, StartedBot and encrypted VPS config");
+}
+
+// --- Rubika polling --------------------------------------------------------
+{
+  const env = {
+    BOT_STATE: new MemoryKV(),
+    RUBIKA_BOT_TOKEN: RUBIKA_TOKEN,
+    RUBIKA_WEBHOOK_SECRET: RUBIKA_SECRET,
+    RUBIKA_SETUP_ORIGIN: ORIGIN,
+    RUBIKA_TRANSPORT: "polling",
+  };
+  rubikaChats.set("rchat777", "User");
+  rubikaSent.length = 0;
+  rubikaGetUpdatesBodies.length = 0;
+  rubikaPoll = {
+    updates: [
+      {
+        type: "NewMessage",
+        chat_id: "rchat777",
+        new_message: { message_id: "rm2", text: "/help", sender_type: "User" },
+      },
+    ],
+    next_offset_id: "offset-2",
+  };
+  await worker.scheduled({}, env);
+  rubikaPoll = { updates: [], next_offset_id: "offset-3" };
+  assert.equal(rubikaSent.length, 1);
+  assert.match(rubikaSent[0].text, /ربات راه‌اندازی Xray Panel/);
+  assert.equal(rubikaGetUpdatesBodies[0].offset_id, undefined);
+  assert.equal(await env.BOT_STATE.get("rubika:offset"), "offset-2");
+  await worker.scheduled({}, env);
+  assert.equal(rubikaGetUpdatesBodies[1].offset_id, "offset-2");
+  assert.equal(await env.BOT_STATE.get("rubika:offset"), "offset-3");
+
+  // A webhook-configured platform must not be polled by the shared cron.
+  const webhookEnv = { ...env, RUBIKA_TRANSPORT: "webhook" };
+  const callsBefore = rubikaGetUpdatesBodies.length;
+  await worker.scheduled({}, webhookEnv);
+  assert.equal(rubikaGetUpdatesBodies.length, callsBefore);
+  console.log("[OK] Rubika scheduled polling uses next_offset_id and webhook transport is skipped");
+}
+
 fs.rmSync(tempModule, { force: true });
-console.log("ALL BALE WORKER TESTS PASSED");
+console.log("ALL SETUP BOT TESTS PASSED");

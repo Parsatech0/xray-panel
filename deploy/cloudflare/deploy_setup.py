@@ -1,18 +1,28 @@
 #!/usr/bin/env python3
-"""Deploy the hosted setup Worker (`xray-panel-setup`) and the Bale bot webhook.
+"""Deploy the hosted setup Worker (`xray-panel-setup`) and its setup bots.
+
+Supported Iranian messengers:
+    Bale     (BALE_BOT_TOKEN,    API tapi.bale.ai)
+    Soroush+ (SPLUS_BOT_TOKEN,   API api.splus.ir)
+    Rubika   (RUBIKA_BOT_TOKEN,  API botapi.rubika.ir)
 
 Examples:
-    # Deploy only the setup website/API (no Bale token configured yet):
+    # Deploy only the setup website/API (no bot token configured yet):
     python deploy/cloudflare/deploy_setup.py
 
-    # Configure the Bale bot and deploy the setup Worker with its bindings:
-    BALE_BOT_TOKEN='123456789:...' python deploy/cloudflare/deploy_setup.py
-    python deploy/cloudflare/deploy_setup.py --bale-token '123456789:...' --transport webhook
+    # Configure a Soroush+ bot and deploy the setup Worker with its bindings:
+    SPLUS_BOT_TOKEN='123456789:...' python deploy/cloudflare/deploy_setup.py
+    python deploy/cloudflare/deploy_setup.py --soroush-token '123456789:...'
 
-    # If Bale's servers cannot reach workers.dev, use Cloudflare cron polling:
+    # If Iranian messenger servers cannot reach workers.dev, use Cloudflare
+    # cron polling (per-platform flags override --transport):
     python deploy/cloudflare/deploy_setup.py --transport polling
+    python deploy/cloudflare/deploy_setup.py --soroush-transport polling --rubika-transport webhook
 
-The Cloudflare API token, account id and Bale credentials are read from
+    # Legacy Bale flags keep working:
+    BALE_BOT_TOKEN='123456789:...' python deploy/cloudflare/deploy_setup.py --bale-token '...' --transport webhook
+
+The Cloudflare API token, account id and bot credentials are read from
 `.env.cloudflare` (gitignored) and updated there. Tokens, webhook secrets and
 the webhook URL are never printed.
 """
@@ -32,23 +42,82 @@ from typing import Any
 import httpx
 
 API = "https://api.cloudflare.com/client/v4"
-BALE_API = "https://tapi.bale.ai/bot"
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKER_JS = ROOT / "deploy" / "cloudflare" / "setup-worker.js"
 ENV_FILE = ROOT / ".env.cloudflare"
 COMPATIBILITY_DATE = "2026-01-01"
 DEFAULT_NAME = "xray-panel-setup"
-BALE_KV_TITLE = "xray-panel-bale-state"
+BOT_KV_TITLE = "xray-panel-bot-state"
+LEGACY_BALE_KV_TITLE = "xray-panel-bale-state"
+CRON_EVERY_MINUTE = [{"cron": "* * * * *"}]
+
+PLATFORMS: dict[str, dict[str, str]] = {
+    "bale": {
+        "label": "Bale",
+        "route": "bale",
+        "kind": "telegram",
+        "api_base": "https://tapi.bale.ai/bot",
+        "cli": "bale",
+        "token_env": "BALE_BOT_TOKEN",
+        "secret_env": "BALE_WEBHOOK_SECRET",
+        "origin_env": "BALE_SETUP_ORIGIN",
+        "allowed_env": "BALE_ALLOWED_CHATS",
+        "transport_env": "BALE_TRANSPORT",
+    },
+    "soroush": {
+        "label": "Soroush+",
+        "route": "soroush",
+        "kind": "telegram",
+        "api_base": "https://api.splus.ir/bot",
+        "cli": "soroush",
+        "token_env": "SPLUS_BOT_TOKEN",
+        "secret_env": "SPLUS_WEBHOOK_SECRET",
+        "origin_env": "SPLUS_SETUP_ORIGIN",
+        "allowed_env": "SPLUS_ALLOWED_CHATS",
+        "transport_env": "SPLUS_TRANSPORT",
+    },
+    "rubika": {
+        "label": "Rubika",
+        "route": "rubika",
+        "kind": "rubika",
+        "api_base": "https://botapi.rubika.ir/v3/",
+        "cli": "rubika",
+        "token_env": "RUBIKA_BOT_TOKEN",
+        "secret_env": "RUBIKA_WEBHOOK_SECRET",
+        "origin_env": "RUBIKA_SETUP_ORIGIN",
+        "allowed_env": "RUBIKA_ALLOWED_CHATS",
+        "transport_env": "RUBIKA_TRANSPORT",
+    },
+}
+
+BOT_COMMANDS = [
+    {"command": "cloudflare", "description": "راه‌اندازی پنل Cloudflare Workers"},
+    {"command": "vps", "description": "راه‌اندازی پنل پایتونی روی VPS"},
+    {"command": "status", "description": "وضعیت عملیات جاری"},
+    {"command": "retry", "description": "تلاش دوباره پس از خطا"},
+    {"command": "cancel", "description": "لغو عملیات"},
+    {"command": "help", "description": "راهنما"},
+]
+
 ENV_ORDER = (
     "CLOUDFLARE_API_TOKEN",
     "CLOUDFLARE_ACCOUNT_ID",
     "PANEL_PASSWORD",
     "PANEL_SECRET",
+    "BOT_STATE_KEY",
+    "BOT_STATE_KV_ID",
     "BALE_BOT_TOKEN",
     "BALE_WEBHOOK_SECRET",
-    "BALE_SETUP_KV_ID",
     "BALE_TRANSPORT",
     "BALE_ALLOWED_CHATS",
+    "SPLUS_BOT_TOKEN",
+    "SPLUS_WEBHOOK_SECRET",
+    "SPLUS_TRANSPORT",
+    "SPLUS_ALLOWED_CHATS",
+    "RUBIKA_BOT_TOKEN",
+    "RUBIKA_WEBHOOK_SECRET",
+    "RUBIKA_TRANSPORT",
+    "RUBIKA_ALLOWED_CHATS",
 )
 
 
@@ -124,7 +193,13 @@ class Cloudflare:
         result = self.call("GET", f"/accounts/{account}/workers/subdomain").get("result") or {}
         return str(result.get("subdomain") or "")
 
-    def kv_namespace_id(self, account: str, title: str) -> tuple[str, str]:
+    def kv_namespace_id(
+        self,
+        account: str,
+        title: str,
+        aliases: tuple[str, ...] = (),
+    ) -> tuple[str, str]:
+        wanted = {title, *aliases}
         page = 1
         while page <= 20:
             result = self.call(
@@ -134,8 +209,8 @@ class Cloudflare:
             )
             items = result.get("result") or []
             for namespace in items:
-                if namespace.get("title") == title:
-                    return str(namespace["id"]), title
+                if namespace.get("title") in wanted:
+                    return str(namespace["id"]), str(namespace.get("title") or title)
             info = result.get("result_info") or {}
             total_pages = int(info.get("total_pages") or 1)
             if page >= total_pages:
@@ -149,54 +224,183 @@ class Cloudflare:
         return str(created["result"]["id"]), title
 
 
-def bale_call(token: str, method: str, payload: dict | None = None) -> Any:
+def _safe_detail(value: Any, token: str) -> str:
+    text = str(value or "")[:200]
+    if token:
+        text = text.replace(token, "[redacted]")
+    return text
+
+
+def bot_call(platform: str, token: str, method: str, payload: dict | None = None) -> Any:
+    """Call a messenger Bot API method without ever logging the token."""
+    cfg = PLATFORMS[platform]
+    label = cfg["label"]
+    url = f"{cfg['api_base']}{token}/{method}"
     try:
-        response = httpx.post(
-            f"{BALE_API}{token}/{method}",
-            json=payload or {},
-            timeout=30.0,
-        )
+        response = httpx.post(url, json=payload or {}, timeout=30.0)
     except httpx.HTTPError as exc:
         # Never include exception text/URL here: the URL contains the token.
         raise SystemExit(
-            f"Bale API network error on {method} ({type(exc).__name__})"
+            f"{label} API network error on {method} ({type(exc).__name__})"
         ) from None
     try:
         data = response.json()
     except ValueError:
-        raise SystemExit(f"Bale API HTTP {response.status_code} on {method}") from None
-    if not response.is_success or not isinstance(data, dict) or data.get("ok") is not True:
-        description = ""
-        if isinstance(data, dict):
-            description = str(data.get("description") or "")[:200]
+        raise SystemExit(f"{label} API HTTP {response.status_code} on {method}") from None
+    if not isinstance(data, dict):
+        raise SystemExit(f"{label} API returned an invalid response on {method}")
+
+    if cfg["kind"] == "telegram":
+        ok = data.get("ok") is True or data.get("OK") is True
+        if not response.is_success or not ok:
+            description = _safe_detail(data.get("description"), token)
+            raise SystemExit(
+                f"{label} API error on {method} (HTTP {response.status_code}): "
+                f"{description or 'failed'}"
+            )
+        return data.get("result")
+
+    status = data.get("status")
+    if not response.is_success or status != "OK":
+        detail = _safe_detail(data.get("dev_message") or status, token)
         raise SystemExit(
-            f"Bale API error on {method} (HTTP {response.status_code}): {description or 'failed'}"
+            f"{label} API error on {method} (HTTP {response.status_code}): "
+            f"{detail or 'failed'}"
         )
-    return data.get("result")
+    return data.get("data")
 
 
-def validate_bale_token(token: str) -> str:
+def validate_bot_token(platform: str, token: str) -> str:
+    cfg = PLATFORMS[platform]
     token = token.strip()
-    if len(token) < 10 or ":" not in token or any(ch.isspace() for ch in token):
-        raise SystemExit("BALE_BOT_TOKEN does not look like a bot token (expected 123456789:...)")
-    result = bale_call(token, "getMe")
+    if len(token) < 10 or any(ch.isspace() for ch in token):
+        raise SystemExit(
+            f"{cfg['token_env']} does not look like a bot token (length/whitespace)"
+        )
+    if cfg["kind"] == "telegram" and ":" not in token:
+        raise SystemExit(
+            f"{cfg['token_env']} does not look like a bot token (expected 123456789:...)"
+        )
+    result = bot_call(platform, token, "getMe")
     if isinstance(result, dict):
+        bot = result.get("bot")
+        if isinstance(bot, dict):
+            result = bot
         return str(result.get("username") or "")
     return ""
 
 
+def set_webhook(platform: str, token: str, url: str) -> None:
+    cfg = PLATFORMS[platform]
+    if cfg["kind"] == "telegram":
+        bot_call(platform, token, "setWebhook", {"url": url})
+    else:
+        bot_call(
+            platform,
+            token,
+            "updateBotEndpoints",
+            {"url": url, "type": "ReceiveUpdate"},
+        )
+
+
+def clear_webhook(platform: str, token: str) -> None:
+    cfg = PLATFORMS[platform]
+    if cfg["kind"] == "telegram":
+        bot_call(platform, token, "deleteWebhook", {})
+        return
+    # Rubika has no documented deleteWebhook method. An empty URL is the
+    # conventional way to clear an endpoint; ignore failures (for example if
+    # no endpoint was registered in the first place).
+    try:
+        bot_call(
+            platform,
+            token,
+            "updateBotEndpoints",
+            {"url": "", "type": "ReceiveUpdate"},
+        )
+    except SystemExit:
+        pass
+
+
+def set_bot_commands(platform: str, token: str) -> None:
+    cfg = PLATFORMS[platform]
+    if cfg["kind"] == "telegram":
+        bot_call(platform, token, "setMyCommands", {"commands": BOT_COMMANDS})
+    else:
+        bot_call(platform, token, "setCommands", {"bot_commands": BOT_COMMANDS})
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Deploy the setup Worker + Bale bot.")
+    parser = argparse.ArgumentParser(
+        description="Deploy the setup Worker + Iranian messenger setup bots."
+    )
     parser.add_argument("--name", default=DEFAULT_NAME, help="Setup Worker name.")
     parser.add_argument("--account", default="", help="Cloudflare account id.")
     parser.add_argument("--token", default="", help="Cloudflare API token.")
-    parser.add_argument("--bale-token", default="", help="Bale bot token from @botfather.")
-    parser.add_argument("--bale-allowed-chats", default="", help="Comma-separated chat ids (optional).")
+    parser.add_argument("--bale-token", default="", help="Bale bot token from BotFather.")
+    parser.add_argument(
+        "--bale-allowed-chats",
+        default="",
+        help="Comma-separated Bale chat ids allowed to use the bot (optional).",
+    )
+    parser.add_argument(
+        "--bale-transport",
+        choices=("webhook", "polling"),
+        default="",
+        help="Bale update transport: webhook (default) or Cloudflare cron polling.",
+    )
+    parser.add_argument(
+        "--soroush-token",
+        "--splus-token",
+        dest="soroush_token",
+        default="",
+        help="Soroush+ bot token from splus.ir/botfather.",
+    )
+    parser.add_argument(
+        "--soroush-allowed-chats",
+        "--splus-allowed-chats",
+        dest="soroush_allowed_chats",
+        default="",
+        help="Comma-separated Soroush+ chat ids allowed to use the bot (optional).",
+    )
+    parser.add_argument(
+        "--soroush-transport",
+        "--splus-transport",
+        dest="soroush_transport",
+        choices=("webhook", "polling"),
+        default="",
+        help="Soroush+ update transport: webhook (default) or Cloudflare cron polling.",
+    )
+    parser.add_argument(
+        "--rubika-token",
+        default="",
+        help="Rubika bot token from rubika.ir/botfather.",
+    )
+    parser.add_argument(
+        "--rubika-allowed-chats",
+        default="",
+        help="Comma-separated Rubika chat ids allowed to use the bot (optional).",
+    )
+    parser.add_argument(
+        "--rubika-transport",
+        choices=("webhook", "polling"),
+        default="",
+        help="Rubika update transport: webhook (default) or Cloudflare cron polling.",
+    )
     parser.add_argument(
         "--transport",
         choices=("webhook", "polling"),
         default="",
-        help="Bale update transport: webhook (default) or Cloudflare cron polling.",
+        help="Default transport for configured bots without a platform-specific flag.",
+    )
+    parser.add_argument(
+        "--clear",
+        action="append",
+        choices=tuple(PLATFORMS),
+        default=[],
+        metavar="PLATFORM",
+        help="Remove stored config for a platform before deploying "
+        "(bale, soroush, rubika; may be repeated).",
     )
     args = parser.parse_args(argv)
 
@@ -204,27 +408,74 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"{WORKER_JS} not found")
 
     env = read_env()
+    clear_set = set(args.clear)
     cf_token = (
         args.token
         or os.environ.get("CLOUDFLARE_API_TOKEN")
         or env.get("CLOUDFLARE_API_TOKEN", "")
     ).strip()
     if not cf_token:
-        raise SystemExit("No Cloudflare API token: set CLOUDFLARE_API_TOKEN or create .env.cloudflare.")
+        raise SystemExit(
+            "No Cloudflare API token: set CLOUDFLARE_API_TOKEN or create .env.cloudflare."
+        )
 
-    bale_token = (
-        args.bale_token
-        or os.environ.get("BALE_BOT_TOKEN")
-        or env.get("BALE_BOT_TOKEN", "")
-    ).strip()
-    transport = (args.transport or env.get("BALE_TRANSPORT") or "webhook").strip().lower()
-    if transport not in ("webhook", "polling"):
-        transport = "webhook"
-    allowed_chats = (args.bale_allowed_chats or env.get("BALE_ALLOWED_CHATS") or "").strip()
+    # Resolve per-platform config. CLI args and process env override the
+    # gitignored .env.cloudflare file; --clear removes stored values first.
+    bots: dict[str, dict[str, Any]] = {}
+    for platform, cfg in PLATFORMS.items():
+        prefix = cfg["cli"]
+        cleared = platform in clear_set
+        stored_token = "" if cleared else env.get(cfg["token_env"], "").strip()
+        stored_secret = "" if cleared else env.get(cfg["secret_env"], "").strip()
+        stored_allowed = "" if cleared else env.get(cfg["allowed_env"], "").strip()
+        stored_transport = "" if cleared else env.get(cfg["transport_env"], "").strip()
+
+        cli_token = str(getattr(args, f"{prefix}_token", "") or "").strip()
+        os_token = os.environ.get(cfg["token_env"], "").strip()
+        token = cli_token or os_token or stored_token
+
+        cli_allowed = str(getattr(args, f"{prefix}_allowed_chats", "") or "").strip()
+        allowed = cli_allowed or os.environ.get(cfg["allowed_env"], "").strip() or stored_allowed
+
+        specific_transport = str(
+            getattr(args, f"{prefix}_transport", "") or ""
+        ).strip()
+        transport = (
+            specific_transport
+            or args.transport
+            or os.environ.get(cfg["transport_env"], "").strip()
+            or stored_transport
+            or "webhook"
+        ).lower()
+        if transport not in ("webhook", "polling"):
+            transport = "webhook"
+
+        secret = stored_secret
+        if not secret or len(secret) < 32:
+            secret = secrets.token_hex(24) if token else ""
+
+        bots[platform] = {
+            "active": bool(token),
+            "token": token,
+            "secret": secret,
+            "allowed": allowed,
+            "transport": transport,
+        }
+
+    active_platforms = [p for p in PLATFORMS if bots[p]["active"]]
+    usernames: dict[str, str] = {}
+    for platform in active_platforms:
+        usernames[platform] = validate_bot_token(platform, bots[platform]["token"])
 
     cf = Cloudflare(cf_token)
+    exit_code = 0
     try:
-        account = (args.account or env.get("CLOUDFLARE_ACCOUNT_ID") or cf.account_id()).strip()
+        account = (
+            args.account
+            or os.environ.get("CLOUDFLARE_ACCOUNT_ID")
+            or env.get("CLOUDFLARE_ACCOUNT_ID")
+            or cf.account_id()
+        ).strip()
         subdomain = cf.subdomain(account)
         if not subdomain:
             raise SystemExit(
@@ -238,15 +489,25 @@ def main(argv: list[str] | None = None) -> int:
             "CLOUDFLARE_API_TOKEN": cf_token,
             "CLOUDFLARE_ACCOUNT_ID": account,
         }
-        bot_username = ""
-        if bale_token:
-            bot_username = validate_bale_token(bale_token)
-            webhook_secret = (env.get("BALE_WEBHOOK_SECRET") or "").strip()
-            if not webhook_secret or len(webhook_secret) < 32:
-                webhook_secret = secrets.token_hex(24)
-            stored_kv_id = env.get("BALE_SETUP_KV_ID", "").strip()
+
+        kv_id = ""
+        bot_state_key = ""
+        if active_platforms:
+            bot_state_key = (
+                os.environ.get("BOT_STATE_KEY") or env.get("BOT_STATE_KEY") or ""
+            ).strip()
+            if len(bot_state_key) < 32 or any(ch.isspace() for ch in bot_state_key):
+                bot_state_key = secrets.token_hex(24)
+
+            stored_kv_id = (
+                env.get("BOT_STATE_KV_ID") or env.get("BALE_SETUP_KV_ID") or ""
+            ).strip()
             try:
-                kv_id, _kv_title = cf.kv_namespace_id(account, BALE_KV_TITLE)
+                kv_id, _kv_title = cf.kv_namespace_id(
+                    account,
+                    BOT_KV_TITLE,
+                    aliases=(LEGACY_BALE_KV_TITLE,),
+                )
             except SystemExit:
                 # The token may be unable to list KV namespaces even though
                 # it can edit them; accept a previously verified id.
@@ -254,26 +515,65 @@ def main(argv: list[str] | None = None) -> int:
                     kv_id = stored_kv_id
                 else:
                     raise
-            bindings = [
-                {"type": "kv_namespace", "name": "BALE_STATE", "namespace_id": kv_id},
-                {"type": "secret_text", "name": "BALE_BOT_TOKEN", "text": bale_token},
-                {"type": "secret_text", "name": "BALE_WEBHOOK_SECRET", "text": webhook_secret},
-                {"type": "plain_text", "name": "BALE_SETUP_ORIGIN", "text": origin},
-            ]
-            if allowed_chats:
-                bindings.append(
-                    {"type": "plain_text", "name": "BALE_ALLOWED_CHATS", "text": allowed_chats}
-                )
-            env_updates.update(
-                BALE_BOT_TOKEN=bale_token,
-                BALE_WEBHOOK_SECRET=webhook_secret,
-                BALE_SETUP_KV_ID=kv_id,
-                BALE_TRANSPORT=transport,
-                BALE_ALLOWED_CHATS=allowed_chats,
+
+            bindings.append(
+                {"type": "kv_namespace", "name": "BOT_STATE", "namespace_id": kv_id}
             )
-        else:
-            env_updates["BALE_TRANSPORT"] = ""
-            env_updates["BALE_ALLOWED_CHATS"] = ""
+            bindings.append(
+                {"type": "secret_text", "name": "BOT_STATE_KEY", "text": bot_state_key}
+            )
+            env_updates["BOT_STATE_KEY"] = bot_state_key
+            env_updates["BOT_STATE_KV_ID"] = kv_id
+
+        for platform in PLATFORMS:
+            cfg = PLATFORMS[platform]
+            state = bots[platform]
+            if state["active"]:
+                bindings.extend(
+                    [
+                        {
+                            "type": "secret_text",
+                            "name": cfg["token_env"],
+                            "text": state["token"],
+                        },
+                        {
+                            "type": "secret_text",
+                            "name": cfg["secret_env"],
+                            "text": state["secret"],
+                        },
+                        {
+                            "type": "plain_text",
+                            "name": cfg["origin_env"],
+                            "text": origin,
+                        },
+                        {
+                            "type": "plain_text",
+                            "name": cfg["transport_env"],
+                            "text": state["transport"],
+                        },
+                    ]
+                )
+                if state["allowed"]:
+                    bindings.append(
+                        {
+                            "type": "plain_text",
+                            "name": cfg["allowed_env"],
+                            "text": state["allowed"],
+                        }
+                    )
+                env_updates[cfg["token_env"]] = state["token"]
+                env_updates[cfg["secret_env"]] = state["secret"]
+                env_updates[cfg["transport_env"]] = state["transport"]
+                env_updates[cfg["allowed_env"]] = state["allowed"]
+            elif platform in clear_set:
+                for key in (
+                    cfg["token_env"],
+                    cfg["secret_env"],
+                    cfg["origin_env"],
+                    cfg["allowed_env"],
+                    cfg["transport_env"],
+                ):
+                    env.pop(key, None)
 
         metadata = {
             "main_module": "setup-worker.js",
@@ -297,68 +597,93 @@ def main(argv: list[str] | None = None) -> int:
             f"/accounts/{account}/workers/scripts/{args.name}/subdomain",
             json={"enabled": True},
         )
+
         env.update({k: v for k, v in env_updates.items() if v})
-        for key in ("BALE_TRANSPORT", "BALE_ALLOWED_CHATS"):
-            if not env_updates.get(key):
+        for key, value in env_updates.items():
+            if not value:
                 env.pop(key, None)
+        if env.get("BOT_STATE_KV_ID"):
+            env.pop("BALE_SETUP_KV_ID", None)
         write_env(env)
 
         print(f"worker:    {origin} ({WORKER_JS.stat().st_size} bytes)")
         print(f"health:    {origin}/health")
 
-        status = "not configured"
-        if bale_token:
-            status = f"configured (transport={transport})"
-            try:
-                if transport == "webhook":
-                    bale_call(
-                        bale_token,
-                        "setWebhook",
-                        {"url": f"{origin}/bale/webhook/{env['BALE_WEBHOOK_SECRET']}"},
-                    )
-                    # Polling and webhook are mutually exclusive; remove cron.
-                    cf.call(
-                        "PUT",
-                        f"/accounts/{account}/workers/scripts/{args.name}/schedules",
-                        json=[],
-                    )
-                    webhook_mode = "webhook registered"
-                else:
-                    bale_call(bale_token, "deleteWebhook", {})
-                    cf.call(
-                        "PUT",
-                        f"/accounts/{account}/workers/scripts/{args.name}/schedules",
-                        json=[{"cron": "* * * * *"}],
-                    )
-                    webhook_mode = "webhook deleted, cron polling every minute"
-                print(f"bale:      {status}; {webhook_mode}")
-            except SystemExit as exc:
-                # Credentials and Worker are already saved/deployed; report
-                # only the safe method/status message (no token or secret).
-                print(f"bale:      {status}; registration warning: {exc}", file=sys.stderr)
-                return 2
-
-            if bot_username:
-                print(f"bot:       @{bot_username}")
-            try:
-                bale_call(
-                    bale_token,
-                    "setMyCommands",
-                    {
-                        "commands": [
-                            {"command": "cloudflare", "description": "راه‌اندازی پنل Cloudflare Workers"},
-                            {"command": "vps", "description": "راه‌اندازی پنل پایتونی روی VPS"},
-                            {"command": "status", "description": "وضعیت عملیات جاری"},
-                            {"command": "retry", "description": "تلاش دوباره پس از خطا"},
-                            {"command": "cancel", "description": "لغو عملیات"},
-                            {"command": "help", "description": "راهنما"},
-                        ]
-                    },
-                )
-            except SystemExit as exc:
-                print(f"bale:      command menu warning: {exc}", file=sys.stderr)
+        any_polling = any(
+            bots[p]["active"] and bots[p]["transport"] == "polling"
+            for p in PLATFORMS
+        )
+        try:
+            cf.call(
+                "PUT",
+                f"/accounts/{account}/workers/scripts/{args.name}/schedules",
+                json=CRON_EVERY_MINUTE if any_polling else [],
+            )
+        except SystemExit as exc:
+            print(f"scheduler: warning: {exc}", file=sys.stderr)
+            exit_code = 2
         else:
-            print("bale:      not configured (pass --bale-token or set BALE_BOT_TOKEN)")
+            if any_polling:
+                print("scheduler: cron polling every minute")
+            elif active_platforms:
+                print("scheduler: disabled (webhook mode)")
+            else:
+                print("scheduler: disabled (no bots configured)")
+
+        for platform in PLATFORMS:
+            cfg = PLATFORMS[platform]
+            state = bots[platform]
+            if not state["active"]:
+                print(
+                    f"{platform}: not configured (pass --{cfg['cli']}-token or set "
+                    f"{cfg['token_env']})"
+                )
+                continue
+
+            transport = state["transport"]
+            token = state["token"]
+            webhook_url = f"{origin}/{cfg['route']}/webhook/{state['secret']}"
+            if transport == "webhook":
+                try:
+                    set_webhook(platform, token, webhook_url)
+                    print(
+                        f"{platform}: configured (transport=webhook); webhook registered"
+                    )
+                except SystemExit as exc:
+                    # Credentials and Worker are already saved/deployed; report
+                    # only the safe method/status message (no token or secret).
+                    print(
+                        f"{platform}: configured (transport=webhook); "
+                        f"registration warning: {exc}",
+                        file=sys.stderr,
+                    )
+                    exit_code = 2
+            else:
+                try:
+                    clear_webhook(platform, token)
+                    print(
+                        f"{platform}: configured (transport=polling); "
+                        "webhook cleared, cron polling every minute"
+                    )
+                except SystemExit as exc:
+                    print(
+                        f"{platform}: configured (transport=polling); "
+                        f"cleanup warning: {exc}",
+                        file=sys.stderr,
+                    )
+                    exit_code = 2
+
+            if usernames.get(platform):
+                print(f"{platform} bot: @{usernames[platform]}")
+
+            try:
+                set_bot_commands(platform, token)
+            except SystemExit as exc:
+                print(
+                    f"{platform}: command menu warning: {exc}",
+                    file=sys.stderr,
+                )
+                exit_code = 2
 
         # Best-effort readiness check (workers.dev can briefly return 404 after deploy).
         try:
@@ -379,7 +704,7 @@ def main(argv: list[str] | None = None) -> int:
             print("probe:     skipped")
     finally:
         cf.close()
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":

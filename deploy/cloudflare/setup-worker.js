@@ -9,9 +9,10 @@
 //     Worker, which forwards them directly to api.cloudflare.com.
 //   * The web wizard is stateless: nothing is stored, logged, cached, or
 //     persisted by it.
-//   * The optional Bale setup bot (enabled only when BALE_BOT_TOKEN +
-//     BALE_STATE are bound) keeps short-lived conversation state and VPS
-//     install tokens encrypted (AES-GCM) in the BALE_STATE KV namespace.
+//   * Optional setup bots for Iranian messengers (Bale, Soroush+, Rubika; see
+//     *_BOT_TOKEN bindings) keep short-lived conversation state and VPS
+//     install tokens encrypted (AES-GCM) in the shared BOT_STATE KV namespace
+//     (legacy BALE_STATE is still accepted).
 //   * Only the API endpoints required to deploy the panel are allowed.
 //   * Static page assets are read from the project's GitHub repository
 //     (raw.githubusercontent.com with jsDelivr fallback) and cached in memory.
@@ -528,9 +529,9 @@ async function handleDeployUpload(request) {
 }
 
 /* --------------------------------------------------------------------------
- * Bale setup bot
+ * Setup bots for Iranian messengers (Bale, Soroush+, Rubika)
  * --------------------------------------------------------------------------
- * Commands (in Bale chat):
+ * Commands:
  *   /cloudflare  deploy / update the Workers panel in the user's own account
  *   /vps         generate a one-time VPS installer command (Python panel)
  *   /status      current flow step
@@ -538,19 +539,21 @@ async function handleDeployUpload(request) {
  *   /retry       retry a failed deployment
  *   /help        command list
  *
- * Required bindings/secrets on this Worker:
- *   BALE_STATE            KV namespace binding (encrypted short-lived state)
- *   BALE_BOT_TOKEN        Bale bot token from @botfather
- *   BALE_WEBHOOK_SECRET   secret path segment for /bale/webhook/<secret>
- * Optional:
- *   BALE_ALLOWED_CHATS    comma-separated numeric chat ids allowed to use it
- *   BALE_STATE_KEY        separate encryption key (defaults to webhook secret)
+ * Shared KV binding:
+ *   BOT_STATE              encrypted short-lived per-platform state
+ *                          (legacy BALE_STATE is still accepted)
+ * Per-platform secrets/bindings:
+ *   Bale:    BALE_BOT_TOKEN, BALE_WEBHOOK_SECRET, BALE_SETUP_ORIGIN,
+ *            optional BALE_ALLOWED_CHATS, BALE_STATE_KEY
+ *   Soroush: SPLUS_BOT_TOKEN, SPLUS_WEBHOOK_SECRET, SPLUS_SETUP_ORIGIN,
+ *            optional SPLUS_ALLOWED_CHATS, SPLUS_STATE_KEY
+ *   Rubika:  RUBIKA_BOT_TOKEN, RUBIKA_WEBHOOK_SECRET, RUBIKA_SETUP_ORIGIN,
+ *            optional RUBIKA_ALLOWED_CHATS, RUBIKA_STATE_KEY
  * ------------------------------------------------------------------------ */
 
-const BALE_API_BASE = "https://tapi.bale.ai/bot";
 const BALE_DEFAULT_ORIGIN = "https://xray-panel-setup.parsatech0-panel.workers.dev";
-const BALE_STATE_TTL_SECONDS = 30 * 60;
-const BALE_VPS_CONFIG_TTL_SECONDS = 60 * 60;
+const BOT_STATE_TTL_SECONDS = 30 * 60;
+const BOT_VPS_CONFIG_TTL_SECONDS = 60 * 60;
 const BOOTSTRAP_SOURCE_URLS = [
   "https://raw.githubusercontent.com/Parsatech0/xray-panel/main/deploy/bootstrap.sh",
   "https://cdn.jsdelivr.net/gh/Parsatech0/xray-panel@main/deploy/bootstrap.sh",
@@ -559,8 +562,51 @@ const REPO_ARCHIVE_URLS = [
   "https://codeload.github.com/Parsatech0/xray-panel/tar.gz/refs/heads/main",
   "https://github.com/Parsatech0/xray-panel/archive/refs/heads/main.tar.gz",
 ];
+const PLATFORM_DEFS = {
+  bale: {
+    route: "bale",
+    label: "Bale",
+    kind: "telegram",
+    apiBase: "https://tapi.bale.ai/bot",
+    tokenEnv: "BALE_BOT_TOKEN",
+    secretEnv: "BALE_WEBHOOK_SECRET",
+    stateEnv: "BALE_STATE",
+    allowedEnv: "BALE_ALLOWED_CHATS",
+    originEnv: "BALE_SETUP_ORIGIN",
+    stateKeyEnv: "BALE_STATE_KEY",
+    transportEnv: "BALE_TRANSPORT",
+  },
+  soroush: {
+    route: "soroush",
+    label: "Soroush+",
+    kind: "telegram",
+    apiBase: "https://api.splus.ir/bot",
+    tokenEnv: "SPLUS_BOT_TOKEN",
+    secretEnv: "SPLUS_WEBHOOK_SECRET",
+    stateEnv: "SPLUS_STATE",
+    allowedEnv: "SPLUS_ALLOWED_CHATS",
+    originEnv: "SPLUS_SETUP_ORIGIN",
+    stateKeyEnv: "SPLUS_STATE_KEY",
+    transportEnv: "SPLUS_TRANSPORT",
+  },
+  rubika: {
+    route: "rubika",
+    label: "Rubika",
+    kind: "rubika",
+    apiBase: "https://botapi.rubika.ir/v3/",
+    tokenEnv: "RUBIKA_BOT_TOKEN",
+    secretEnv: "RUBIKA_WEBHOOK_SECRET",
+    stateEnv: "RUBIKA_STATE",
+    allowedEnv: "RUBIKA_ALLOWED_CHATS",
+    originEnv: "RUBIKA_SETUP_ORIGIN",
+    stateKeyEnv: "RUBIKA_STATE_KEY",
+    transportEnv: "RUBIKA_TRANSPORT",
+  },
+};
+const PLATFORM_ORDER = ["bale", "soroush", "rubika"];
 const baleTextEncoder = new TextEncoder();
 let bootstrapScriptCache = { text: "", at: 0 };
+const rubikaChatTypeCache = new Map();
 
 function timingSafeEqualText(a, b) {
   const x = String(a || "");
@@ -618,9 +664,31 @@ function baleNormalizeDigits(value) {
     .trim();
 }
 
-async function baleSecretsKey(env) {
-  const raw = String(env.BALE_STATE_KEY || env.BALE_WEBHOOK_SECRET || env.BALE_BOT_TOKEN || "");
-  if (!raw) throw new Error("BALE_WEBHOOK_SECRET is not configured");
+function sharedStateKv(env) {
+  if (!env) return null;
+  return env.BOT_STATE || env.BALE_STATE || env.SPLUS_STATE || env.RUBIKA_STATE || null;
+}
+
+function stateKvFor(env, def) {
+  if (!env || !def) return null;
+  return env[def.stateEnv] || sharedStateKv(env);
+}
+
+async function secretsKey(env) {
+  const raw = String(
+    (env && env.BOT_STATE_KEY) ||
+      (env && env.BALE_STATE_KEY) ||
+      (env && env.SPLUS_STATE_KEY) ||
+      (env && env.RUBIKA_STATE_KEY) ||
+      (env && env.BALE_WEBHOOK_SECRET) ||
+      (env && env.SPLUS_WEBHOOK_SECRET) ||
+      (env && env.RUBIKA_WEBHOOK_SECRET) ||
+      (env && env.BALE_BOT_TOKEN) ||
+      (env && env.SPLUS_BOT_TOKEN) ||
+      (env && env.RUBIKA_BOT_TOKEN) ||
+      "",
+  );
+  if (!raw) throw new Error("messenger webhook secret is not configured");
   const digest = await crypto.subtle.digest(
     "SHA-256",
     baleTextEncoder.encode("xray-panel-bale-v1:" + raw),
@@ -631,30 +699,45 @@ async function baleSecretsKey(env) {
   ]);
 }
 
-async function encryptBaleJson(env, value) {
-  const key = await baleSecretsKey(env);
+async function encryptBotJson(env, value) {
+  const key = await secretsKey(env);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const plain = baleTextEncoder.encode(JSON.stringify(value));
   const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plain);
   return "v1." + bytesToBase64(iv) + "." + bytesToBase64(new Uint8Array(cipher));
 }
 
-async function decryptBaleJson(env, text) {
+async function decryptBotJson(env, text) {
   const parts = String(text || "").split(".");
   if (parts.length !== 3 || parts[0] !== "v1") throw new Error("invalid state");
-  const key = await baleSecretsKey(env);
+  const key = await secretsKey(env);
   const iv = base64ToBytes(parts[1]);
   const cipher = base64ToBytes(parts[2]);
   const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, cipher);
   return JSON.parse(new TextDecoder().decode(plain));
 }
 
-async function baleGetState(env, chatId) {
-  if (!env.BALE_STATE) throw new Error("BALE_STATE KV binding is missing");
-  const raw = await env.BALE_STATE.get("bale:state:" + chatId);
+function makeBot(env, platform) {
+  const def = PLATFORM_DEFS[platform];
+  if (!def) throw new Error("unknown messenger platform");
+  return {
+    platform,
+    def,
+    env: env || {},
+    token: String((env && env[def.tokenEnv]) || "").trim(),
+    secret: String((env && env[def.secretEnv]) || "").trim(),
+    state: stateKvFor(env || {}, def),
+    prefix: def.route + ":",
+    origin: String((env && env[def.originEnv]) || BALE_DEFAULT_ORIGIN).replace(/\/+$/, ""),
+  };
+}
+
+async function botGetState(bot, chatId) {
+  if (!bot.state) throw new Error("state KV binding is missing");
+  const raw = await bot.state.get(bot.prefix + "state:" + chatId);
   if (!raw) return null;
   try {
-    const state = await decryptBaleJson(env, raw);
+    const state = await decryptBotJson(bot.env, raw);
     if (!state || typeof state !== "object") return null;
     if (state.expiresAt && state.expiresAt < Date.now()) return null;
     return state;
@@ -663,43 +746,51 @@ async function baleGetState(env, chatId) {
   }
 }
 
-async function baleSaveState(env, chatId, state) {
-  if (!env.BALE_STATE) throw new Error("BALE_STATE KV binding is missing");
-  state.expiresAt = Date.now() + BALE_STATE_TTL_SECONDS * 1000;
-  const encrypted = await encryptBaleJson(env, state);
-  await env.BALE_STATE.put("bale:state:" + chatId, encrypted, {
-    expirationTtl: BALE_STATE_TTL_SECONDS,
+async function botSaveState(bot, chatId, state) {
+  if (!bot.state) throw new Error("state KV binding is missing");
+  state.expiresAt = Date.now() + BOT_STATE_TTL_SECONDS * 1000;
+  const encrypted = await encryptBotJson(bot.env, state);
+  await bot.state.put(bot.prefix + "state:" + chatId, encrypted, {
+    expirationTtl: BOT_STATE_TTL_SECONDS,
   });
 }
 
-async function baleDeleteState(env, chatId) {
-  if (!env.BALE_STATE) return;
+async function botDeleteState(bot, chatId) {
+  if (!bot.state) return;
   try {
-    await env.BALE_STATE.delete("bale:state:" + chatId);
+    await bot.state.delete(bot.prefix + "state:" + chatId);
   } catch {
     /* best effort */
   }
 }
 
-async function saveBaleVpsConfig(env, token, config) {
-  if (!env.BALE_STATE) throw new Error("BALE_STATE KV binding is missing");
-  const encrypted = await encryptBaleJson(env, config);
-  await env.BALE_STATE.put("bale:vps:" + token, encrypted, {
-    expirationTtl: BALE_VPS_CONFIG_TTL_SECONDS,
+async function saveVpsConfig(bot, token, config) {
+  const kv = sharedStateKv(bot.env) || bot.state;
+  if (!kv) throw new Error("state KV binding is missing");
+  const encrypted = await encryptBotJson(bot.env, config);
+  await kv.put("vps:" + token, encrypted, {
+    expirationTtl: BOT_VPS_CONFIG_TTL_SECONDS,
   });
 }
 
-async function handleBaleVpsConfig(env, token) {
-  if (!env.BALE_STATE) return jsonError("state store not configured", 503, 1102);
+async function handleVpsConfig(env, token) {
+  const kv = sharedStateKv(env);
+  if (!kv) return jsonError("state store not configured", 503, 1102);
   if (!/^[a-f0-9]{32,64}$/i.test(token)) return jsonError("not found", 404, 1003);
-  const raw = await env.BALE_STATE.get("bale:vps:" + token);
+  let key = "vps:" + token;
+  let raw = await kv.get(key);
+  if (!raw) {
+    // Legacy key used by the first Bale-only implementation.
+    key = "bale:vps:" + token;
+    raw = await kv.get(key);
+  }
   if (!raw) return jsonError("not found", 404, 1003);
   try {
-    const config = await decryptBaleJson(env, raw);
+    const config = await decryptBotJson(env, raw);
     // One-time config: consume it as soon as it has been decrypted so the
     // token cannot be replayed from logs or shell history.
     try {
-      await env.BALE_STATE.delete("bale:vps:" + token);
+      await kv.delete(key);
     } catch {
       /* TTL will expire it anyway */
     }
@@ -709,14 +800,14 @@ async function handleBaleVpsConfig(env, token) {
   }
 }
 
-function baleChatAllowed(env, chatId) {
-  const raw = String(env.BALE_ALLOWED_CHATS || "").trim();
+function botChatAllowed(bot, chatId) {
+  const raw = String(bot.env[bot.def.allowedEnv] || "").trim();
   if (!raw) return true;
   const allowed = raw.split(/[,\s]+/).filter(Boolean);
   return allowed.includes(String(chatId));
 }
 
-function baleChunks(text, size) {
+function botChunks(text, size) {
   const input = String(text || "");
   if (input.length <= size) return input ? [input] : [];
   const chunks = [];
@@ -731,13 +822,12 @@ function baleChunks(text, size) {
   return chunks;
 }
 
-async function baleApi(env, method, payload, timeoutMs = 15000) {
-  const token = String(env.BALE_BOT_TOKEN || "").trim();
-  if (!token) throw new Error("BALE_BOT_TOKEN is not configured");
+async function telegramApi(bot, method, payload, timeoutMs = 15000) {
+  if (!bot.token) throw new Error(bot.def.tokenEnv + " is not configured");
   let res;
   try {
     res = await fetchWithTimeout(
-      BALE_API_BASE + token + "/" + method,
+      bot.def.apiBase + bot.token + "/" + method,
       {
         method: "POST",
         headers: { "Content-Type": "application/json; charset=utf-8" },
@@ -746,7 +836,7 @@ async function baleApi(env, method, payload, timeoutMs = 15000) {
       timeoutMs || 15000,
     );
   } catch {
-    throw new Error("Bale API network error");
+    throw new Error(bot.def.label + " API network error");
   }
   let data = null;
   try {
@@ -754,33 +844,126 @@ async function baleApi(env, method, payload, timeoutMs = 15000) {
   } catch {
     data = null;
   }
-  if (!res.ok || !data || data.ok !== true) {
+  if (!res.ok || !data || (data.ok !== true && data.OK !== true)) {
     const desc =
       data && data.description
         ? String(data.description).slice(0, 200)
         : "HTTP " + res.status;
-    throw new Error("Bale API " + method + " failed: " + desc);
+    throw new Error(bot.def.label + " API " + method + " failed: " + desc);
   }
   return data.result;
 }
 
-async function baleSend(env, chatId, text) {
-  const chunks = baleChunks(text, 3500);
+async function rubikaApi(bot, method, payload, timeoutMs = 15000) {
+  if (!bot.token) throw new Error(bot.def.tokenEnv + " is not configured");
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      bot.def.apiBase + bot.token + "/" + method,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify(payload || {}),
+      },
+      timeoutMs || 15000,
+    );
+  } catch {
+    throw new Error("Rubika API network error");
+  }
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  if (!res.ok || !data || data.status !== "OK") {
+    const status =
+      data && data.status ? String(data.status).slice(0, 100) : "HTTP " + res.status;
+    const detail = data && data.dev_message ? " — " + String(data.dev_message).slice(0, 180) : "";
+    throw new Error("Rubika API " + method + " failed: " + status + detail);
+  }
+  return data.data;
+}
+
+async function botSend(bot, chatId, text) {
+  const chunks = botChunks(text, 3500);
   for (const chunk of chunks) {
-    await baleApi(env, "sendMessage", {
-      chat_id: chatId,
-      text: chunk,
-    });
+    if (bot.def.kind === "rubika") {
+      await rubikaApi(bot, "sendMessage", { chat_id: String(chatId), text: chunk });
+    } else {
+      await telegramApi(bot, "sendMessage", { chat_id: String(chatId), text: chunk });
+    }
   }
 }
 
-async function baleDeleteMessage(env, chatId, messageId) {
+async function botDeleteMessage(bot, chatId, messageId) {
   if (messageId === undefined || messageId === null) return;
   try {
-    await baleApi(env, "deleteMessage", { chat_id: chatId, message_id: messageId });
+    if (bot.def.kind === "rubika") {
+      await rubikaApi(bot, "deleteMessage", {
+        chat_id: String(chatId),
+        message_id: String(messageId),
+      });
+    } else {
+      await telegramApi(bot, "deleteMessage", { chat_id: String(chatId), message_id: messageId });
+    }
   } catch {
     /* deleting the user's message is best effort */
   }
+}
+
+async function rubikaChatIsPrivate(bot, chatId) {
+  const key = String(chatId || "");
+  if (!key) return false;
+  if (rubikaChatTypeCache.has(key)) return rubikaChatTypeCache.get(key);
+  try {
+    const data = await rubikaApi(bot, "getChat", { chat_id: key });
+    const chat =
+      data && typeof data === "object" && data.chat && typeof data.chat === "object"
+        ? data.chat
+        : data;
+    const type = chat && chat.chat_type != null ? String(chat.chat_type) : "";
+    const isPrivate = type === "User" || type.toLowerCase() === "user";
+    if (rubikaChatTypeCache.size >= 512) rubikaChatTypeCache.clear();
+    rubikaChatTypeCache.set(key, isPrivate);
+    return isPrivate;
+  } catch {
+    return false;
+  }
+}
+
+function unwrapRubikaUpdate(update) {
+  if (update && typeof update === "object" && update.update && typeof update.update === "object") {
+    return update.update;
+  }
+  return update;
+}
+
+async function parseRubikaMessage(bot, update) {
+  const u = unwrapRubikaUpdate(update);
+  if (!u || typeof u !== "object") return null;
+  const type = String(u.type || "");
+  if (type === "StartedBot") {
+    const started =
+      u.started_bot && typeof u.started_bot === "object" ? u.started_bot : {};
+    const chatId = String(u.chat_id || started.chat_id || "");
+    if (!chatId) return null;
+    if (!(await rubikaChatIsPrivate(bot, chatId))) return null;
+    return { chatId, messageId: null, chatType: "private", text: "/start" };
+  }
+  if (type !== "NewMessage") return null;
+  const chatId = u.chat_id != null ? String(u.chat_id) : "";
+  const message =
+    u.new_message && typeof u.new_message === "object" ? u.new_message : {};
+  const text = typeof message.text === "string" ? message.text.trim() : "";
+  if (!chatId || !text) return null;
+  if (!(await rubikaChatIsPrivate(bot, chatId))) return null;
+  return {
+    chatId,
+    messageId: message.message_id,
+    chatType: "private",
+    text,
+  };
 }
 
 function cfErrorMessage(r, title) {
@@ -1071,7 +1254,7 @@ function baleCfResultText(result) {
   return text;
 }
 
-function baleParseMessage(update) {
+function parseTelegramMessage(update) {
   const message = update && update.message;
   if (!message || !message.chat) return null;
   const chat = message.chat;
@@ -1130,26 +1313,26 @@ function parseBaleDomain(text) {
   return raw;
 }
 
-async function baleRunCfDeploy(env, chatId, state) {
+async function runCfDeploy(m, chatId, state) {
   state.step = "cf_deploying";
   try {
-    await baleSaveState(env, chatId, state);
+    await botSaveState(m, chatId, state);
   } catch {
     /* ignore transient KV write failure */
   }
   try {
-    await baleSend(env, chatId, "⏳ در حال ساخت پنل روی Cloudflare...");
+    await botSend(m, chatId, "⏳ در حال ساخت پنل روی Cloudflare...");
   } catch {
     /* keep going even if the progress message fails */
   }
   try {
-    const result = await deployBaleCloudflare(env, state);
-    await baleDeleteState(env, chatId);
-    await baleSend(env, chatId, baleCfResultText(result));
+    const result = await deployBaleCloudflare(m.env, state);
+    await botDeleteState(m, chatId);
+    await botSend(m, chatId, baleCfResultText(result));
   } catch (error) {
     state.step = "cf_retry";
     try {
-      await baleSaveState(env, chatId, state);
+      await botSaveState(m, chatId, state);
     } catch {
       /* ignore */
     }
@@ -1157,8 +1340,7 @@ async function baleRunCfDeploy(env, chatId, state) {
       .replace(/\s+/g, " ")
       .slice(0, 700);
     try {
-      await baleSend(
-        env,
+      await botSend(m,
         chatId,
         "❌ ساخت پنل ناموفق بود:\n" +
           detail +
@@ -1170,7 +1352,7 @@ async function baleRunCfDeploy(env, chatId, state) {
   }
 }
 
-async function baleFinalizeVps(env, chatId, state, origin) {
+async function finalizeVps(m, chatId, state, origin) {
   const vps = state.vps || {};
   const token = randomHex(24);
   const config = {
@@ -1184,16 +1366,15 @@ async function baleFinalizeVps(env, chatId, state, origin) {
     createdAt: new Date().toISOString(),
   };
   try {
-    await saveBaleVpsConfig(env, token, config);
+    await saveVpsConfig(m, token, config);
   } catch (error) {
     state.step = "vps_retry";
     try {
-      await baleSaveState(env, chatId, state);
+      await botSaveState(m, chatId, state);
     } catch {
       /* ignore */
     }
-    await baleSend(
-      env,
+    await botSend(m,
       chatId,
       "❌ ذخیره تنظیمات موقت ناموفق بود: " +
         String((error && error.message) || error).slice(0, 200) +
@@ -1201,8 +1382,8 @@ async function baleFinalizeVps(env, chatId, state, origin) {
     );
     return;
   }
-  await baleDeleteState(env, chatId);
-  const base = String(origin || "").replace(/\/+$/, "");
+  await botDeleteState(m, chatId);
+  const base = String(origin || m.origin || "").replace(/\/+$/, "");
   const command =
     "curl -fsSL " +
     base +
@@ -1210,8 +1391,7 @@ async function baleFinalizeVps(env, chatId, state, origin) {
     base +
     " --token " +
     token;
-  await baleSend(
-    env,
+  await botSend(m,
     chatId,
     "🖥 دستور نصب پنل پایتونی روی VPS آماده است.\n\n" +
       "دامنه: " + config.domain + "\n" +
@@ -1225,16 +1405,15 @@ async function baleFinalizeVps(env, chatId, state, origin) {
   );
 }
 
-async function handleBaleCfText(env, chatId, messageId, text, state) {
+async function handleCfText(m, chatId, messageId, text, state) {
   if (state.step === "cf_token") {
     const token = text.trim();
     const validFormat = /^[A-Za-z0-9._-]{20,512}$/.test(token);
     // Delete the incoming message even when the format is wrong: it may be
     // a truncated or mistyped real token.
-    await baleDeleteMessage(env, chatId, messageId);
+    await botDeleteMessage(m, chatId, messageId);
     if (!validFormat) {
-      await baleSend(
-        env,
+      await botSend(m,
         chatId,
         "فرمت توکن معتبر نیست. توکن API کلادفلر را کامل کپی و بفرستید، یا /cancel.",
       );
@@ -1248,23 +1427,21 @@ async function handleBaleCfText(env, chatId, messageId, text, state) {
         Array.isArray(r.data.errors) &&
         r.data.errors.some((e) => e && e.code === 10000))
     ) {
-      await baleSend(
-        env,
+      await botSend(m,
         chatId,
         "❌ توکن رد شد. مطمئن شوید توکن فعال است و دسترسی‌های Workers Scripts: Edit، Workers KV Storage: Edit و Account Settings: Read را دارد. دوباره توکن را بفرستید یا /cancel.",
       );
       return;
     }
     if (!r.ok || !r.data || r.data.success !== true || !Array.isArray(r.data.result)) {
-      await baleSend(env, chatId, "❌ " + cfErrorMessage(r, "دریافت حساب‌ها"));
+      await botSend(m, chatId, "❌ " + cfErrorMessage(r, "دریافت حساب‌ها"));
       return;
     }
     const accounts = r.data.result
       .map((a) => ({ id: String((a && a.id) || ""), name: String((a && a.name) || "") }))
       .filter((a) => ID_RE.test(a.id));
     if (!accounts.length) {
-      await baleSend(
-        env,
+      await botSend(m,
         chatId,
         "هیچ حساب Cloudflare با این توکن پیدا نشد. دسترسی Account Settings: Read را بررسی کنید یا /cancel.",
       );
@@ -1283,9 +1460,8 @@ async function handleBaleCfText(env, chatId, messageId, text, state) {
     if (accounts.length === 1) {
       state.cf.accountId = accounts[0].id;
       state.step = "cf_name";
-      await baleSaveState(env, chatId, state);
-      await baleSend(
-        env,
+      await botSaveState(m, chatId, state);
+      await botSend(m,
         chatId,
         "حساب انتخاب شد: " +
           (accounts[0].name ? accounts[0].name + " — " : "") +
@@ -1294,11 +1470,11 @@ async function handleBaleCfText(env, chatId, messageId, text, state) {
       );
     } else {
       state.step = "cf_account";
-      await baleSaveState(env, chatId, state);
+      await botSaveState(m, chatId, state);
       const lines = accounts
         .map((a, i) => i + 1 + ". " + (a.name || "بدون نام") + " — " + a.id)
         .join("\n");
-      await baleSend(env, chatId, "چند حساب پیدا شد؛ شماره حساب را بفرستید:\n" + lines);
+      await botSend(m, chatId, "چند حساب پیدا شد؛ شماره حساب را بفرستید:\n" + lines);
     }
     return;
   }
@@ -1317,8 +1493,7 @@ async function handleBaleCfText(env, chatId, messageId, text, state) {
       );
     }
     if (!chosen) {
-      await baleSend(
-        env,
+      await botSend(m,
         chatId,
         "شماره یا شناسه حساب معتبر نیست. یکی از شماره‌های بالا را بفرستید یا /cancel.",
       );
@@ -1326,9 +1501,8 @@ async function handleBaleCfText(env, chatId, messageId, text, state) {
     }
     cf.accountId = chosen.id;
     state.step = "cf_name";
-    await baleSaveState(env, chatId, state);
-    await baleSend(
-      env,
+    await botSaveState(m, chatId, state);
+    await botSend(m,
       chatId,
       "حساب انتخاب شد: " +
         (chosen.name || "بدون نام") +
@@ -1341,8 +1515,7 @@ async function handleBaleCfText(env, chatId, messageId, text, state) {
     let name = text.trim().toLowerCase();
     if (name === "/skip" || name === "-" || name === "پیش‌فرض") name = "xray-panel";
     if (!SCRIPT_RE.test(name)) {
-      await baleSend(
-        env,
+      await botSend(m,
         chatId,
         "نام Worker معتبر نیست؛ فقط حروف کوچک انگلیسی، عدد و خط تیره (حداکثر ۶۳ کاراکتر). دوباره بفرستید.",
       );
@@ -1366,9 +1539,8 @@ async function handleBaleCfText(env, chatId, messageId, text, state) {
         state.cf.subdomain = existing;
         state.cf.subdomainExisting = true;
         state.step = "cf_password";
-        await baleSaveState(env, chatId, state);
-        await baleSend(
-          env,
+        await botSaveState(m, chatId, state);
+        await botSend(m,
           chatId,
           "زیردامنه Workers موجود است: " +
             existing +
@@ -1376,24 +1548,21 @@ async function handleBaleCfText(env, chatId, messageId, text, state) {
         );
       } else {
         state.step = "cf_subdomain";
-        await baleSaveState(env, chatId, state);
-        await baleSend(
-          env,
+        await botSaveState(m, chatId, state);
+        await botSend(m,
           chatId,
           "زیردامنه workers.dev را انتخاب کنید (۳ تا ۶۳ کاراکتر؛ حروف کوچک انگلیسی، عدد و خط تیره):",
         );
       }
     } else if (r.status === 404) {
       state.step = "cf_subdomain";
-      await baleSaveState(env, chatId, state);
-      await baleSend(
-        env,
+      await botSaveState(m, chatId, state);
+      await botSend(m,
         chatId,
         "زیردامنه workers.dev را انتخاب کنید (۳ تا ۶۳ کاراکتر؛ حروف کوچک انگلیسی، عدد و خط تیره):",
       );
     } else {
-      await baleSend(
-        env,
+      await botSend(m,
         chatId,
         "❌ " +
           cfErrorMessage(r, "بررسی زیردامنه Workers") +
@@ -1406,8 +1575,7 @@ async function handleBaleCfText(env, chatId, messageId, text, state) {
   if (state.step === "cf_subdomain") {
     const sub = text.trim().toLowerCase();
     if (!/^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])?$/.test(sub)) {
-      await baleSend(
-        env,
+      await botSend(m,
         chatId,
         "زیردامنه معتبر نیست؛ ۳ تا ۶۳ کاراکتر با حروف کوچک، عدد و خط تیره (نه با خط تیره شروع/تمام نشود).",
       );
@@ -1416,9 +1584,8 @@ async function handleBaleCfText(env, chatId, messageId, text, state) {
     state.cf.subdomain = sub;
     state.cf.subdomainExisting = false;
     state.step = "cf_password";
-    await baleSaveState(env, chatId, state);
-    await baleSend(
-      env,
+    await botSaveState(m, chatId, state);
+    await botSend(m,
       chatId,
       "رمز ورود پنل را بفرستید (حداقل ۶ کاراکتر) یا /random برای رمز تصادفی. پیام شما حذف می‌شود.",
     );
@@ -1426,7 +1593,7 @@ async function handleBaleCfText(env, chatId, messageId, text, state) {
   }
 
   if (state.step === "cf_password") {
-    await baleDeleteMessage(env, chatId, messageId);
+    await botDeleteMessage(m, chatId, messageId);
     let password = text.trim();
     if (["/random", "random", "تصادفی"].includes(password.toLowerCase())) {
       password = randomAlphaNum(16);
@@ -1436,8 +1603,7 @@ async function handleBaleCfText(env, chatId, messageId, text, state) {
       password.length > 128 ||
       /[\x00-\x1f\x7f]/.test(password)
     ) {
-      await baleSend(
-        env,
+      await botSend(m,
         chatId,
         "رمز باید بین ۶ تا ۱۲۸ کاراکتر و بدون خط جدید باشد. دوباره بفرستید یا /random.",
       );
@@ -1445,9 +1611,8 @@ async function handleBaleCfText(env, chatId, messageId, text, state) {
     }
     state.cf.password = password;
     state.step = "cf_seed";
-    await baleSaveState(env, chatId, state);
-    await baleSend(
-      env,
+    await botSaveState(m, chatId, state);
+    await botSend(m,
       chatId,
       "کانفیگ اولیه VLESS (اینباند Xray Edge + کلاینت parsa) ساخته شود؟\nبله یا خیر را بفرستید.",
     );
@@ -1457,28 +1622,27 @@ async function handleBaleCfText(env, chatId, messageId, text, state) {
   if (state.step === "cf_seed") {
     const yn = baleYesNo(text);
     if (yn === null) {
-      await baleSend(env, chatId, "لطفاً «بله» یا «خیر» را بفرستید.");
+      await botSend(m, chatId, "لطفاً «بله» یا «خیر» را بفرستید.");
       return;
     }
     state.cf.seed = yn;
-    await baleRunCfDeploy(env, chatId, state);
+    await runCfDeploy(m, chatId, state);
     return;
   }
 
   if (state.step === "cf_retry" || state.step === "cf_deploying") {
-    await baleSend(env, chatId, "برای تلاش دوباره /retry را بفرستید یا /cancel کنید.");
+    await botSend(m, chatId, "برای تلاش دوباره /retry را بفرستید یا /cancel کنید.");
     return;
   }
 
-  await baleSend(env, chatId, "برای شروع دوباره /cloudflare یا /cancel را بفرستید.");
+  await botSend(m, chatId, "برای شروع دوباره /cloudflare یا /cancel را بفرستید.");
 }
 
-async function handleBaleVpsText(env, chatId, messageId, text, state, origin) {
+async function handleVpsText(m, chatId, messageId, text, state, origin) {
   if (state.step === "vps_domain") {
     const domain = parseBaleDomain(text);
     if (!domain) {
-      await baleSend(
-        env,
+      await botSend(m,
         chatId,
         "دامنه معتبر نیست؛ یک دامنه مثل panel.example.com بفرستید (بدون https و مسیر). برای لغو /cancel.",
       );
@@ -1486,9 +1650,8 @@ async function handleBaleVpsText(env, chatId, messageId, text, state, origin) {
     }
     state.vps = { domain, password: "" };
     state.step = "vps_password";
-    await baleSaveState(env, chatId, state);
-    await baleSend(
-      env,
+    await botSaveState(m, chatId, state);
+    await botSend(m,
       chatId,
       "✅ دامنه: " +
         domain +
@@ -1498,58 +1661,59 @@ async function handleBaleVpsText(env, chatId, messageId, text, state, origin) {
   }
 
   if (state.step === "vps_password") {
-    await baleDeleteMessage(env, chatId, messageId);
+    await botDeleteMessage(m, chatId, messageId);
     let password = text.trim();
     if (["/random", "random", "تصادفی"].includes(password.toLowerCase())) {
       password = randomAlphaNum(16);
     }
     if (!/^[\x21-\x7e]{8,128}$/.test(password)) {
-      await baleSend(
-        env,
+      await botSend(m,
         chatId,
         "رمز باید بین ۸ تا ۱۲۸ کاراکتر انگلیسی/عددی/نماد و بدون فاصله باشد. دوباره بفرستید یا /random.",
       );
       return;
     }
     state.vps.password = password;
-    await baleSaveState(env, chatId, state);
-    await baleFinalizeVps(env, chatId, state, origin);
+    await botSaveState(m, chatId, state);
+    await finalizeVps(m, chatId, state, origin);
     return;
   }
 
   if (state.step === "vps_retry") {
-    await baleSend(env, chatId, "برای تلاش دوباره /retry را بفرستید یا /cancel کنید.");
+    await botSend(m, chatId, "برای تلاش دوباره /retry را بفرستید یا /cancel کنید.");
     return;
   }
 
-  await baleSend(env, chatId, "برای شروع دوباره /vps یا /cancel را بفرستید.");
+  await botSend(m, chatId, "برای شروع دوباره /vps یا /cancel را بفرستید.");
 }
 
-async function handleBaleUpdate(env, update, origin) {
-  const msg = baleParseMessage(update);
+async function handleBotUpdate(m, update, origin) {
+  const msg =
+    m.def.kind === "rubika"
+      ? await parseRubikaMessage(m, update)
+      : parseTelegramMessage(update);
   if (!msg) return;
   // Setup flows contain panel passwords and one-time install tokens: only
   // ever operate in a private chat with the bot (never in groups/channels).
-  if (msg.chatType && msg.chatType !== "private") return;
-  if (!baleChatAllowed(env, msg.chatId)) return;
+  if (m.def.kind !== "rubika" && msg.chatType !== "private") return;
+  if (!botChatAllowed(m, msg.chatId)) return;
   const { chatId, messageId, text } = msg;
   const cmd = baleCommandOf(text);
 
   if (cmd === "/cancel") {
-    await baleDeleteState(env, chatId);
-    await baleSend(env, chatId, "❎ عملیات لغو شد.");
+    await botDeleteState(m, chatId);
+    await botSend(m, chatId, "❎ عملیات لغو شد.");
     return;
   }
   if (cmd === "/start" || cmd === "/help") {
-    if (cmd === "/start") await baleDeleteState(env, chatId);
-    await baleSend(env, chatId, baleHelpText());
+    if (cmd === "/start") await botDeleteState(m, chatId);
+    await botSend(m, chatId, baleHelpText());
     return;
   }
   if (cmd === "/cloudflare") {
-    await baleDeleteState(env, chatId);
-    await baleSaveState(env, chatId, { flow: "cf", step: "cf_token" });
-    await baleSend(
-      env,
+    await botDeleteState(m, chatId);
+    await botSaveState(m, chatId, { flow: "cf", step: "cf_token" });
+    await botSend(m,
       chatId,
       "🧩 راه‌اندازی پنل Cloudflare Workers\n\n" +
         "یک توکن API از کلادفلر با این دسترسی‌ها بسازید:\n" +
@@ -1562,10 +1726,9 @@ async function handleBaleUpdate(env, update, origin) {
     return;
   }
   if (cmd === "/vps") {
-    await baleDeleteState(env, chatId);
-    await baleSaveState(env, chatId, { flow: "vps", step: "vps_domain" });
-    await baleSend(
-      env,
+    await botDeleteState(m, chatId);
+    await botSaveState(m, chatId, { flow: "vps", step: "vps_domain" });
+    await botSend(m,
       chatId,
       "🖥 راه‌اندازی پنل پایتونی روی VPS (اوبونتو/دبیان)\n\n" +
         "دامنه پنل را بفرستید؛ مثلاً:\npanel.example.com\n\n" +
@@ -1575,10 +1738,10 @@ async function handleBaleUpdate(env, update, origin) {
     return;
   }
 
-  const state = await baleGetState(env, chatId);
+  const state = await botGetState(m, chatId);
   if (cmd === "/status") {
     if (!state) {
-      await baleSend(env, chatId, "وضعیت: آماده. یکی از /cloudflare یا /vps را بفرستید.");
+      await botSend(m, chatId, "وضعیت: آماده. یکی از /cloudflare یا /vps را بفرستید.");
     } else {
       const stepNames = {
         cf_token: "در انتظار توکن کلادفلر",
@@ -1593,8 +1756,7 @@ async function handleBaleUpdate(env, update, origin) {
         vps_password: "انتظار رمز مدیر",
         vps_retry: "آماده تلاش دوباره (/retry)",
       };
-      await baleSend(
-        env,
+      await botSend(m,
         chatId,
         "وضعیت: " +
           (state.flow === "cf" ? "راه‌اندازی Cloudflare" : "راه‌اندازی VPS") +
@@ -1610,17 +1772,16 @@ async function handleBaleUpdate(env, update, origin) {
       state.flow === "cf" &&
       (state.step === "cf_retry" || state.step === "cf_deploying")
     ) {
-      await baleRunCfDeploy(env, chatId, state);
+      await runCfDeploy(m, chatId, state);
     } else if (state && state.flow === "vps" && state.step === "vps_retry") {
-      await baleFinalizeVps(env, chatId, state, origin);
+      await finalizeVps(m, chatId, state, origin);
     } else {
-      await baleSend(env, chatId, "عملیات قابل تکراری وجود ندارد.");
+      await botSend(m, chatId, "عملیات قابل تکراری وجود ندارد.");
     }
     return;
   }
   if (!state) {
-    await baleSend(
-      env,
+    await botSend(m,
       chatId,
       "برای شروع یکی از دستورها را بفرستید:\n/cloudflare — پنل Cloudflare Workers\n/vps — پنل پایتونی روی VPS\n/help — راهنما",
     );
@@ -1630,23 +1791,26 @@ async function handleBaleUpdate(env, update, origin) {
     cmd &&
     !["/start", "/help", "/cancel", "/cloudflare", "/vps", "/status", "/retry"].includes(cmd)
   ) {
-    await baleSend(env, chatId, "دستور شناخته نشد. برای لغو /cancel را بفرستید.");
+    await botSend(m, chatId, "دستور شناخته نشد. برای لغو /cancel را بفرستید.");
     return;
   }
   if (state.flow === "cf") {
-    await handleBaleCfText(env, chatId, messageId, text, state);
+    await handleCfText(m, chatId, messageId, text, state);
   } else if (state.flow === "vps") {
-    await handleBaleVpsText(env, chatId, messageId, text, state, origin);
+    await handleVpsText(m, chatId, messageId, text, state, origin);
   }
 }
 
-async function handleBaleWebhook(request, url, env, ctx) {
-  const token = String(env.BALE_BOT_TOKEN || "").trim();
-  const secret = String(env.BALE_WEBHOOK_SECRET || "").trim();
-  if (!token || !secret) return jsonError("bale bot is not configured", 503, 1101);
-  if (!env.BALE_STATE) return jsonError("bale state store is not configured", 503, 1102);
+async function handleBotWebhook(request, url, env, ctx, platform) {
+  const bot = makeBot(env, platform);
+  if (!bot.token || !bot.secret) {
+    return jsonError(platform + " bot is not configured", 503, 1101);
+  }
+  if (!bot.state) {
+    return jsonError(platform + " state store is not configured", 503, 1102);
+  }
   let provided = "";
-  const prefix = "/bale/webhook/";
+  const prefix = "/" + bot.def.route + "/webhook/";
   if (url.pathname.startsWith(prefix)) {
     try {
       provided = decodeURIComponent(url.pathname.slice(prefix.length));
@@ -1657,25 +1821,41 @@ async function handleBaleWebhook(request, url, env, ctx) {
   if (!provided) {
     provided =
       request.headers.get("X-Bale-Api-Secret-Token") ||
+      request.headers.get("X-Soroush-Api-Secret-Token") ||
       request.headers.get("X-Telegram-Bot-Api-Secret-Token") ||
       "";
   }
-  if (!timingSafeEqualText(provided, secret)) {
+  if (!timingSafeEqualText(provided, bot.secret)) {
     return jsonError("forbidden", 403, 1001);
   }
+  const okBody = bot.def.kind === "rubika" ? { status: "OK" } : { ok: true };
   let update;
   try {
     update = await request.json();
   } catch {
-    return jsonResponse({ ok: true });
+    return jsonResponse(okBody);
   }
-  const task = handleBaleUpdate(env, update, url.origin).catch(async () => {
-    const msg = baleParseMessage(update);
-    if (!msg) return;
+  const task = handleBotUpdate(bot, update, url.origin).catch(async () => {
+    let target = null;
+    if (bot.def.kind === "rubika") {
+      const u = unwrapRubikaUpdate(update);
+      const rawChat =
+        (u && u.chat_id != null ? String(u.chat_id) : "") ||
+        (u && u.started_bot && u.started_bot.chat_id != null
+          ? String(u.started_bot.chat_id)
+          : "");
+      if (rawChat && (await rubikaChatIsPrivate(bot, rawChat))) {
+        target = { chatId: rawChat };
+      }
+    } else {
+      target = parseTelegramMessage(update);
+      if (target && target.chatType && target.chatType !== "private") target = null;
+    }
+    if (!target || !botChatAllowed(bot, target.chatId)) return;
     try {
-      await baleSend(
-        env,
-        msg.chatId,
+      await botSend(
+        bot,
+        target.chatId,
         "❌ خطای غیرمنتظره در پردازش درخواست رخ داد. لطفاً دوباره تلاش کنید یا /cancel را بفرستید.",
       );
     } catch {
@@ -1687,16 +1867,13 @@ async function handleBaleWebhook(request, url, env, ctx) {
   } else {
     await task;
   }
-  return jsonResponse({ ok: true });
+  return jsonResponse(okBody);
 }
 
-async function handleBalePoll(env) {
-  const token = String(env.BALE_BOT_TOKEN || "").trim();
-  if (!token || !env.BALE_STATE) return;
-  const origin = String(env.BALE_SETUP_ORIGIN || BALE_DEFAULT_ORIGIN).replace(/\/+$/, "");
+async function handleTelegramPoll(bot) {
   let offset = 0;
   try {
-    const raw = await env.BALE_STATE.get("bale:offset");
+    const raw = await bot.state.get(bot.prefix + "offset");
     const parsed = Number(raw || 0);
     if (Number.isFinite(parsed) && parsed > 0) offset = Math.floor(parsed);
   } catch {
@@ -1706,7 +1883,7 @@ async function handleBalePoll(env) {
   try {
     const payload = { limit: 20, timeout: 0 };
     if (offset > 0) payload.offset = offset;
-    const result = await baleApi(env, "getUpdates", payload, 20000);
+    const result = await telegramApi(bot, "getUpdates", payload, 20000);
     updates = Array.isArray(result) ? result : [];
   } catch {
     return;
@@ -1719,17 +1896,68 @@ async function handleBalePoll(env) {
       offset = updateId + 1;
     }
     try {
-      await handleBaleUpdate(env, update, origin);
+      await handleBotUpdate(bot, update, bot.origin);
     } catch {
       /* keep processing the rest of the batch */
     }
   }
   if (offset > 0) {
     try {
-      await env.BALE_STATE.put("bale:offset", String(offset));
+      await bot.state.put(bot.prefix + "offset", String(offset));
     } catch {
       /* next scheduled run will retry the batch */
     }
+  }
+}
+
+async function handleRubikaPoll(bot) {
+  let offset = "";
+  try {
+    offset = String((await bot.state.get(bot.prefix + "offset")) || "");
+  } catch {
+    return;
+  }
+  let data;
+  try {
+    const payload = { limit: 20 };
+    if (offset) payload.offset_id = offset;
+    data = await rubikaApi(bot, "getUpdates", payload, 20000);
+  } catch {
+    return;
+  }
+  const updates = data && Array.isArray(data.updates) ? data.updates : [];
+  const next =
+    data && data.next_offset_id !== undefined && data.next_offset_id !== null
+      ? String(data.next_offset_id)
+      : "";
+  for (const update of updates) {
+    try {
+      await handleBotUpdate(bot, update, bot.origin);
+    } catch {
+      /* keep processing the rest of the batch */
+    }
+  }
+  if (next) {
+    try {
+      await bot.state.put(bot.prefix + "offset", next);
+    } catch {
+      /* next scheduled run will retry the batch */
+    }
+  }
+}
+
+function pollEnabled(env, def) {
+  const transport = String((env && env[def.transportEnv]) || "").trim().toLowerCase();
+  return transport !== "webhook";
+}
+
+async function handleBotPoll(env, platform) {
+  const bot = makeBot(env, platform);
+  if (!bot.token || !bot.state) return;
+  if (bot.def.kind === "rubika") {
+    await handleRubikaPoll(bot);
+  } else {
+    await handleTelegramPoll(bot);
   }
 }
 
@@ -1848,32 +2076,37 @@ export default {
 
     const path = url.pathname;
 
-    if (path === "/bale/bootstrap.sh") {
-      if (method !== "GET" && method !== "HEAD") {
-        return textResponse("Method not allowed", 405, "text/plain; charset=utf-8");
-      }
-      return handleBaleBootstrapScript();
-    }
+    for (const platform of PLATFORM_ORDER) {
+      const def = PLATFORM_DEFS[platform];
+      const base = "/" + def.route;
 
-    if (path === "/bale/repo.tar.gz") {
-      if (method !== "GET" && method !== "HEAD") {
-        return textResponse("Method not allowed", 405, "text/plain; charset=utf-8");
+      if (path === base + "/bootstrap.sh") {
+        if (method !== "GET" && method !== "HEAD") {
+          return textResponse("Method not allowed", 405, "text/plain; charset=utf-8");
+        }
+        return handleBaleBootstrapScript();
       }
-      return handleBaleRepoArchive();
-    }
 
-    if (path.startsWith("/bale/vps-config/")) {
-      if (method !== "GET") return jsonError("method not allowed", 405, 1006);
-      const token = path.slice("/bale/vps-config/".length);
-      if (!token || token.indexOf("/") >= 0) {
-        return jsonError("not found", 404, 1003);
+      if (path === base + "/repo.tar.gz") {
+        if (method !== "GET" && method !== "HEAD") {
+          return textResponse("Method not allowed", 405, "text/plain; charset=utf-8");
+        }
+        return handleBaleRepoArchive();
       }
-      return handleBaleVpsConfig(env || {}, token);
-    }
 
-    if (path === "/bale/webhook" || path.startsWith("/bale/webhook/")) {
-      if (method !== "POST") return jsonError("method not allowed", 405, 1006);
-      return handleBaleWebhook(request, url, env || {}, ctx);
+      if (path.startsWith(base + "/vps-config/")) {
+        if (method !== "GET") return jsonError("method not allowed", 405, 1006);
+        const token = path.slice((base + "/vps-config/").length);
+        if (!token || token.indexOf("/") >= 0) {
+          return jsonError("not found", 404, 1003);
+        }
+        return handleVpsConfig(env || {}, token);
+      }
+
+      if (path === base + "/webhook" || path.startsWith(base + "/webhook/")) {
+        if (method !== "POST") return jsonError("method not allowed", 405, 1006);
+        return handleBotWebhook(request, url, env || {}, ctx, platform);
+      }
     }
 
     if (path === "/api/deploy/upload") {
@@ -1902,7 +2135,17 @@ export default {
       case "/favicon.ico":
         return Response.redirect(url.origin + "/icon.svg", 302);
       case "/health":
-        return jsonResponse({ ok: true, service: "xray-panel-setup", bale: Boolean(env && env.BALE_BOT_TOKEN) });
+      {
+        const bots = {};
+        for (const platform of PLATFORM_ORDER) {
+          bots[platform] = Boolean(env && env[PLATFORM_DEFS[platform].tokenEnv]);
+        }
+        return jsonResponse({
+          ok: true,
+          service: "xray-panel-setup",
+          ...bots,
+        });
+      }
       case "/api/panel-source":
         return handlePanelSource();
       case "/api/panel-source-info":
@@ -1913,10 +2156,14 @@ export default {
   },
 
   async scheduled(event, env) {
-    try {
-      await handleBalePoll(env || {});
-    } catch {
-      /* best effort background polling */
+    const safeEnv = env || {};
+    for (const platform of PLATFORM_ORDER) {
+      try {
+        if (!pollEnabled(safeEnv, PLATFORM_DEFS[platform])) continue;
+        await handleBotPoll(safeEnv, platform);
+      } catch {
+        /* best effort background polling */
+      }
     }
   },
 };

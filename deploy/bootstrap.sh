@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # One-command VPS installer for the Python Xray panel (Ubuntu/Debian).
 #
-# Normally launched from the Bale setup bot with a short-lived one-time token:
+# Normally launched from the setup bots (Bale, Soroush+ or Rubika) with a
+# short-lived one-time token:
 #
 #   curl -fsSL <setup-url>/bale/bootstrap.sh | sudo bash -s -- \
 #     --setup-url <setup-url> --token <token>
@@ -35,8 +36,8 @@ Usage:
   bootstrap.sh --setup-url <url> --token <token> --dry-run
 
 Options:
-  --setup-url URL   HTTPS origin of the setup Worker (served by the Bale bot)
-  --token TOKEN     One-time VPS setup token from the Bale bot
+  --setup-url URL   HTTPS origin of the setup Worker (served by the setup bot)
+  --token TOKEN     One-time VPS setup token from the setup bot
   --dry-run         Fetch and validate the config only; make no system changes
   -h, --help        Show this help
 EOF
@@ -98,7 +99,7 @@ if ! command -v curl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; th
   apt-get install -y -qq curl ca-certificates python3 >/dev/null
 fi
 
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/xray-bale.XXXXXX")"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/xray-setup.XXXXXX")"
 chmod 700 "$TMP_DIR"
 cleanup() {
   rm -rf "$TMP_DIR"
@@ -114,7 +115,7 @@ log "Fetching setup configuration"
 if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 \
   -H 'Accept: application/json' \
   "$SETUP_URL/bale/vps-config/$TOKEN" -o "$CONFIG_FILE" </dev/null; then
-  die "Could not fetch setup configuration (the token may have expired; create a new one from Bale)"
+  die "Could not fetch setup configuration (the token may have expired; create a new one from the setup bot)"
 fi
 chmod 600 "$CONFIG_FILE"
 
@@ -516,7 +517,7 @@ cat <<EOF
 
 Panel URL : https://${DOMAIN}/login
 Username  : ${ADMIN_USERNAME}
-Password  : the password you chose in the Bale bot
+Password  : the password you chose in the setup bot
 
 VLESS + WebSocket + TLS is exposed at https://${DOMAIN}${WS_PATH}
 nginx proxies it to Xray on 127.0.0.1:${XRAY_PORT}; the panel runs on
