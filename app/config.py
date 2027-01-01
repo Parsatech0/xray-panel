@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     XRAY_CONFIG_PATH: str = "/usr/local/etc/xray/config.json"
     # systemd unit driving xray on the server (Phase 5: start/stop/restart)
     XRAY_SERVICE_NAME: str = "xray"
+    # When the panel service runs as an unprivileged user (deploy/bootstrap.sh),
+    # call systemctl through a narrowly-scoped passwordless sudo rule.
+    XRAY_SYSTEMCTL_SUDO: bool = False
 
     # Xray stats API (Phase 4): clients traffic counters + auto-disable.
     XRAY_STATS_ENABLED: bool = True
@@ -37,6 +40,10 @@ class Settings(BaseSettings):
     # When enabled, share links advertise TLS for inbounds whose Xray security
     # is "none" so clients connect through the HTTPS proxy.
     PUBLIC_TLS: bool = False
+    # Optional public port advertised in share links when a TLS proxy (nginx
+    # on 443) forwards /ws to Xray on a different loopback port. 0 = use the
+    # inbound's own port.
+    PUBLIC_PORT: int = 0
 
     # Hide the Cloudflare-anycast clean-IP alternatives on non-Cloudflare hosts
     # (they would not route to this deployment).

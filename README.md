@@ -23,6 +23,8 @@ Manage inbounds, clients, subscriptions and clean-IP link variants from one dark
 > **Not comfortable with the terminal?** Copy the ready-made prompt from **[AI_SETUP_PROMPT.md](AI_SETUP_PROMPT.md)**, paste your own Cloudflare API token, and let an AI assistant deploy the panel and hand you the login URL. See [Quick start B](#quick-start-b--workers-native-panel-no-server).
 
 > **No terminal at all?** Use the hosted **[Setup Wizard](https://xray-panel-setup.parsatech0-panel.workers.dev)** — enter your Cloudflare API Token (or account email + Global API Key) and it creates the Workers panel, KV namespace, secrets and an optional first VLESS config in your own account. Credentials are only forwarded to Cloudflare's API and are never stored or logged. See [Quick start B](#quick-start-b--workers-native-panel-no-server).
+>
+> **On the national internet / no access to foreign websites?** The same setup Worker also runs a **[Bale setup bot](docs/bale-bot.md)** — deploy the Workers panel or a Python VPS panel from the Bale messenger with `/cloudflare` or `/vps`.
 
 ---
 
@@ -117,6 +119,7 @@ Branding: the panel emblem + **Xray Panel** header and a `Parsatech0` footer wit
 - `/health` JSON endpoint for uptime checks (includes `activeClients`)
 - Zero-terminal setup: [AI_SETUP_PROMPT.md](AI_SETUP_PROMPT.md) gives non-programmers a ready prompt to hand to an AI assistant together with their Cloudflare API token
 - Hosted web setup wizard ([xray-panel-setup.parsatech0-panel.workers.dev](https://xray-panel-setup.parsatech0-panel.workers.dev)): deploy the panel from the browser with a Cloudflare API Token or Global API Key + email; no terminal, Python or Wrangler required
+- Bale setup bot ([docs/bale-bot.md](docs/bale-bot.md)): deploy the Workers panel or provision the Python VPS panel (Xray + nginx + HTTPS + first VLESS/WS config) from the Bale messenger, for users without access to foreign websites
 
 **Design & motion**
 - Dark teal glassmorphism, RTL Persian UI, self-hosted Vazirmatn font (no blocked CDN needed)
@@ -324,6 +327,26 @@ The fastest way to create a new panel is the hosted setup site:
 5. Click **ساخت پنل** and wait for the health check. The site then shows the panel URL, login password and (if seeded) the subscription URL.
 
 The setup site is stateless: credentials go only to the setup Worker and are forwarded directly to `api.cloudflare.com`; nothing is stored, logged or cached, and the token is never put in a URL. It reuses an existing KV namespace/Worker with the same name and preserves existing KV data. If the free daily KV write quota is already exhausted, the panel deployment still succeeds and the wizard warns you to create the inbound and client from the dashboard later.
+
+### Option 0b — Set up from Bale (messenger)
+
+If foreign websites are filtered on your network, you can deploy both targets from the **Bale** messenger through the same setup Worker:
+
+1. Create a bot with [@botfather](https://ble.ir/botfather) and copy its token.
+2. Deploy the setup Worker and register the bot (webhook mode; never prints tokens/secrets):
+
+   ```bash
+   read -rs BALE_BOT_TOKEN && export BALE_BOT_TOKEN
+   python deploy/cloudflare/deploy_setup.py
+   ```
+
+   Use `--transport polling` if Bale cannot reach the Worker webhook (Cloudflare Cron polls `getUpdates` every minute instead).
+3. In a private chat with the bot:
+   - `/cloudflare` — token → account → Worker name → `workers.dev` subdomain → panel password → optional first VLESS config. It deploys the Workers panel exactly like the web wizard.
+   - `/vps` — domain → admin password. The bot returns a single-use installer command for an Ubuntu/Debian VPS (root/sudo, domain A record → server IP, ports 80/443 open). `deploy/bootstrap.sh` installs Xray, the Python panel, nginx and Let's Encrypt, seeds `admin` + `Xray Edge` + client `parsa`, and verifies HTTPS.
+   - `/status`, `/retry`, `/cancel`, `/help`.
+
+Conversation state and VPS install tokens are encrypted (AES-GCM) in the `BALE_STATE` KV namespace with short TTLs (30 min state, 1 h single-use VPS token); token/password messages are deleted from the private chat where Bale allows it. Set `--bale-allowed-chats <chat_id>` to restrict the bot to your own chat. Full guide, prerequisites and security notes: [`docs/bale-bot.md`](docs/bale-bot.md).
 
 ### Prerequisites
 
@@ -696,17 +719,22 @@ xray-panel/
 ├── wrangler.panel.toml           # local dev config for worker-panel.js
 ├── deploy/
 │   ├── install.sh                # VPS installer (venv, .env, systemd units)
+│   ├── bootstrap.sh              # one-command VPS installer used by the Bale setup bot
 │   ├── nginx/                    # reverse-proxy template + README
 │   └── cloudflare/
 │       ├── deploy_panel.py       # REST deploy of worker-panel.js (KV + secrets)
+│       ├── deploy_setup.py       # deploy the setup Worker + Bale bot, secrets & webhook
 │       ├── deploy_worker.py      # REST deploy of worker.js
+│       ├── setup-worker.js       # setup wizard Worker + Bale bot routes
 │       └── worker-proxy.js       # optional edge proxy in front of a tunnel
 ├── docs/
 │   ├── setup-guide.md            # end-to-end VPS walkthrough
+│   ├── bale-bot.md               # Bale setup bot guide (Cloudflare + VPS)
 │   ├── cloudflare-worker.md      # Persian Worker relay guide
 │   └── cloudflare-inbounds.md    # orange vs grey cloud per inbound type
 ├── .github/workflows/deploy.yml  # SSH auto-deploy on push to main
-├── tests_*.py                    # 7 test suites
+├── tests_*.py                    # 7 Python test suites
+├── tests_bale_worker.mjs         # Bale bot Worker tests (Node, mocked fetch/KV)
 ├── README.md                     # this file (English)
 ├── README.fa.md                  # Persian documentation
 ├── AI_SETUP_PROMPT.md            # copy-paste prompt for AI assistants to deploy the Workers panel
@@ -726,6 +754,7 @@ xray-panel/
 - **Secrets stay out of git**: `.env`, `.env.*` (except `.env.example`), `.env.cloudflare`, `.dev.vars`, `.wrangler/`, databases, TLS keys and `wrangler.debug.toml` are gitignored.
 - **AI-assisted setup**: [AI_SETUP_PROMPT.md](AI_SETUP_PROMPT.md) asks the assistant to keep the Cloudflare API token out of logs, chat output and git, to store it only in the gitignored `.env.cloudflare`, and to use a scoped token (Workers Scripts Edit, Workers KV Edit, Account Settings Read). Use a dedicated token and revoke/rotate it after setup if you want.
 - **Least exposure**: the Python panel binds `127.0.0.1` by default and should sit behind nginx/HTTPS.
+- **Bale setup bot**: private chats only; Cloudflare token and panel-password messages are deleted where Bale permits; conversation state and single-use VPS tokens are encrypted in KV with TTLs. The bot token and webhook secret live only in Cloudflare secrets and the gitignored `.env.cloudflare`; `deploy_setup.py` never prints them.
 - **Choose strong passwords.** The `123456` value in `wrangler.panel.toml` is a local-development default only. For production pass a strong `--password` to `deploy_panel.py` and never reuse the dev secret.
 - **Subscription tokens are credentials**: anyone with `/sub/<token>` can read that client's links. Rotate tokens by generating a new client if a link leaks.
 
@@ -737,6 +766,8 @@ xray-panel/
 |---|---|
 | Worker returns `500 Worker threw exception` | A binding is missing or the deploy metadata is wrong. Re-run `deploy_panel.py` and confirm the KV binding name is `PANEL`, and that `PANEL_PASSWORD` / `PANEL_SECRET` exist. |
 | `workers.dev` returns `404` right after deploy | DNS/TLS propagation can take 30–90 s for a new hostname; retry shortly. |
+| Bale bot does not answer | Check `/health` shows `"bale":true`, the webhook is registered (`getWebhookInfo`), or switch to `python deploy/cloudflare/deploy_setup.py --transport polling`. Webhook returns `403` when the secret path is wrong. See [`docs/bale-bot.md`](docs/bale-bot.md). |
+| Bale VPS command fails at certificate step | Make sure the domain's A record points to the VPS and port 80 is open; tokens are single-use and expire after 1 hour, so run `/vps` again in Bale if needed. |
 | Cloudflare API returns `Authentication error` / `10000` | Token lacks permissions or is expired. Needs Workers Scripts: Edit, Workers KV Storage: Edit, Account Settings: Read. |
 | Login always fails with the right password | `PANEL_PASSWORD` was not the one you think (secret bindings are not shown again). Rotate it with `deploy_panel.py --password …`, or check the local dev value in `wrangler.panel.toml`. |
 | Xray client connects but nothing loads | The inbound must be **WebSocket + TLS**, path must match (e.g. `/ws`), and the Worker must be able to reach the origin. Test the WebSocket upgrade with `curl` first. |
@@ -757,6 +788,7 @@ xray-panel/
 ## Documentation index
 
 - [`docs/setup-guide.md`](docs/setup-guide.md) — non-programmer VPS walkthrough: SSH key, installer, Cloudflare DNS, HTTPS, GitHub Secrets, first deploy
+- [`docs/bale-bot.md`](docs/bale-bot.md) — Bale setup bot guide: BotFather, deploying the setup Worker, webhook/polling modes, `/cloudflare` and `/vps` flows, VPS prerequisites and security notes (Persian)
 - [`AI_SETUP_PROMPT.md`](AI_SETUP_PROMPT.md) — ready-made English & Persian prompts to hand to an AI assistant (with your Cloudflare API token) for one-shot Workers panel deployment
 - [`docs/cloudflare-worker.md`](docs/cloudflare-worker.md) — Persian step-by-step for the WebSocket relay (`worker.js`)
 - [`docs/cloudflare-inbounds.md`](docs/cloudflare-inbounds.md) — which inbound types work behind the orange cloud

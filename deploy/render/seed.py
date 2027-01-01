@@ -1,14 +1,16 @@
-"""Idempotent first-run seed for the container deployment.
+"""Idempotent seed for container and VPS deployments.
 
 Creates:
-  * admin / 123456 (6-char password is seeded directly, bypassing the
-    AdminCreate min-length validation, because that is the requested login)
-  * inbound "Xray Edge": VLESS + WebSocket, plain inside the container
-    (TLS is terminated by the platform HTTPS proxy; PUBLIC_TLS=true makes
-    share links advertise security=tls)
-  * client "parsa" with the fixed UUID
+  * admin (default admin / 123456; overridable through PANEL_ADMIN_USERNAME
+    and PANEL_ADMIN_PASSWORD; PANEL_ADMIN_PASSWORD_FORCE=1 updates an
+    existing admin's password)
+  * inbound "Xray Edge": VLESS + WebSocket, plain inside the container or
+    behind nginx (TLS is terminated by the HTTPS proxy; PUBLIC_TLS=true and
+    PUBLIC_PORT make share links advertise the public TLS endpoint)
+  * client "parsa" (UUID overridable through PANEL_CLIENT_UUID)
   * public_host / public_base_url settings when PUBLIC_HOST or
-    RENDER_EXTERNAL_URL is available
+    RENDER_EXTERNAL_URL is available (PANEL_PUBLIC_SETTINGS_FORCE=1 also
+    updates existing values)
   * /usr/local/etc/xray/config.json generated from the active inbounds
 """
 
@@ -49,6 +51,9 @@ def main() -> None:
     try:
         # --- admin --------------------------------------------------------
         admin = crud.get_admin_by_username(db, ADMIN_USERNAME)
+        force_admin_password = (
+            os.environ.get("PANEL_ADMIN_PASSWORD_FORCE") == "1"
+        )
         if admin is None:
             admin = models.Admin(
                 username=ADMIN_USERNAME,
@@ -59,6 +64,12 @@ def main() -> None:
             db.commit()
             db.refresh(admin)
             print(f"seeded admin {ADMIN_USERNAME!r}")
+        elif force_admin_password:
+            admin.password_hash = security.hash_password(ADMIN_PASSWORD)
+            admin.is_active = True
+            db.add(admin)
+            db.commit()
+            print(f"updated admin password for {ADMIN_USERNAME!r}")
 
         # --- inbound ------------------------------------------------------
         inbound = (
@@ -112,9 +123,10 @@ def main() -> None:
             or ""
         )
         if host:
-            if not panel_settings.get_setting(db, "public_host", "").strip():
+            force_public = os.environ.get("PANEL_PUBLIC_SETTINGS_FORCE") == "1"
+            if force_public or not panel_settings.get_setting(db, "public_host", "").strip():
                 panel_settings.set_setting(db, "public_host", host)
-            if not panel_settings.get_setting(db, "public_base_url", "").strip():
+            if force_public or not panel_settings.get_setting(db, "public_base_url", "").strip():
                 panel_settings.set_setting(
                     db, "public_base_url", f"https://{host}"
                 )

@@ -111,7 +111,8 @@ def build_share_link(
     if not host:
         return None
     dial_host = (address or "").strip() or _sni_host(inbound, host)
-    port = address_port or inbound.port
+    public_port = settings.PUBLIC_PORT if settings.PUBLIC_TLS and settings.PUBLIC_PORT else 0
+    port = address_port or public_port or inbound.port
     proxy_tls = settings.PUBLIC_TLS and inbound.security == "none"
     sni = _sni_host(inbound, host) if (address or proxy_tls) else None
     host_header = (
@@ -195,7 +196,8 @@ def build_inbound_ss_link(
         .decode("ascii")
     )
     frag = quote(inbound.remark, safe="")
-    return f"ss://{userinfo}@{_sni_host(inbound, host)}:{port or inbound.port}#{frag}"
+    public_port = settings.PUBLIC_PORT if settings.PUBLIC_TLS and settings.PUBLIC_PORT else 0
+    return f"ss://{userinfo}@{_sni_host(inbound, host)}:{port or public_port or inbound.port}#{frag}"
 
 
 # ---------------------------------------------------------------------------

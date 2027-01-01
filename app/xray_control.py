@@ -11,6 +11,7 @@ dashboard shows an "unavailable" badge.
 
 from __future__ import annotations
 
+import os
 import subprocess
 
 from app.config import settings
@@ -24,9 +25,17 @@ _TIMEOUT_S = 15
 
 
 def _systemctl(args: list[str]) -> subprocess.CompletedProcess:
-    """Run `systemctl <args>` without a shell (patchable in tests)."""
+    """Run `systemctl <args>` without a shell (patchable in tests).
+
+    When XRAY_SYSTEMCTL_SUDO is enabled (the unprivileged VPS install from
+    deploy/bootstrap.sh), invoke systemctl through `sudo -n`, which is limited
+    by /etc/sudoers.d/xray-panel-xray to start/stop/restart of xray only.
+    """
+    prefix: list[str] = []
+    if settings.XRAY_SYSTEMCTL_SUDO and hasattr(os, "geteuid") and os.geteuid() != 0:
+        prefix = ["sudo", "-n"]
     return subprocess.run(
-        ["systemctl", *args],
+        [*prefix, "systemctl", *args],
         capture_output=True,
         text=True,
         timeout=_TIMEOUT_S,
